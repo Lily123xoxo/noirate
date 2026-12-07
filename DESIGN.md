@@ -356,6 +356,40 @@ a fresh start, so the first seconds are the canceller learning the room.
   padasip). Building WebRTC from source (see "Things to try") remains the way to its
   suppressor settings.
 
+
+### The maintainer's verdict by ear (2026-12-07)
+
+One real recording, music at the usual call volume (speaker feed about -45 dBFS, the
+voice about 10 dB over the music at the microphone), cleaned with each profile after a
+one-minute warm-up on music recorded earlier the same evening:
+
+| Profile | Music only, before speaking | While speaking |
+| --- | --- | --- |
+| Raw microphone | -43.5 dBFS | -35.1 dBFS |
+| Standard | -56.0 dBFS | -36.7 dBFS |
+| Protect voice (careful) | -47.8 dBFS | -36.2 dBFS |
+| Protect voice (eager) | -51.8 dBFS | -35.9 dBFS |
+
+By ear: "standard is by far the best"; both protected versions were leaky, though the
+voice was a little fuller on them. **Standard stays the default.** At this volume it
+already keeps nearly all of the voice (1.6 dB lost), so the protection has little to
+give back and costs audible music.
+
+Two weaknesses of the protection this showed:
+
+- **It needs a stretch of music alone before it does anything.** Its own filter must
+  first remove 6 dB of a microphone signal that is mostly speaker sound. In a 30 s
+  recording with only 5 s before the voice started it never switched on, and the
+  three profiles came out identical, sample for sample. A comparison on a short
+  recording needs a warm-up, or it compares nothing.
+- **It lets music through while it settles after a change.** The warm-up minute had
+  been recorded at a different volume, and the 4 to 8 dB more music before speaking
+  is at least partly that. Volume changes are normal use, so this is a real cost.
+
+The roughness that started this was heard with much louder music (speaker feed up to
+-22 dBFS). The advice that follows from all of it: keep the music low enough that the
+voice is well over it at the microphone; each 6 dB matters.
+
 ## Decisions
 
 1. **The canceller is WebRTC's**, through the `livekit` Python package
