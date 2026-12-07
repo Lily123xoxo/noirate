@@ -263,6 +263,14 @@ two-channel mode, which none of the clips can separate.
     margins macOS expects, and `assets/Noirate.icns` is built from that and copied into
     the app by `scripts/build-app.sh`.
 
+16. **It is also released as a standalone app in a disk image** (decided 2026-12-07), so
+    using it does not need the repository, Homebrew, Python or a compiler. The image
+    is unsigned for now: opening it the first time means approving it under
+    System Settings > Privacy & Security, and each new version asks for the two
+    permissions again. Paying for Apple's developer programme would remove both, and
+    would put the account holder's legal name in the signature; revisit if people use
+    it. Details under "Packaging as a standalone app".
+
 ## How the pieces fit
 
 ```
@@ -460,6 +468,31 @@ and stops the same `noirate live` that runs from Terminal, and keeps it running.
   installed, open Noirate once, allow the microphone and system audio prompts, and
   set the call app's input device to BlackHole 2ch.
 - Homebrew cannot pin versions. The script was written against BlackHole 2ch 0.7.1.
+
+## Packaging as a standalone app
+
+`scripts/build-release.sh` builds `dist/Noirate.app` with everything inside it and
+`dist/Noirate-<version>.dmg` around it. The version comes from `pyproject.toml`.
+
+- **What is inside the app:** the menu bar program, `noirate-io`, a relocatable Python
+  with the packages from `uv.lock`, the `noirate` package, the default config, the icon,
+  and the licence texts of everything bundled.
+- **Two ways the app can run.** Built by `scripts/build-app.sh`, its Info.plist names
+  the repository and it runs the tool from there: that is for development. Built by
+  `scripts/build-release.sh`, there is no repository: it runs the Python inside itself.
+- **Where a standalone copy keeps things:** `~/Library/Application Support/Noirate`
+  holds what the repository's `data/` folder holds in development: session logs,
+  `settings.json`, any clips, the pid file and `app.log`. The tool is told where
+  through its environment, so there is still one code path.
+- **BlackHole stays a separate install.** It is a system audio driver. If it is missing
+  the app says so in its status line and offers a menu item that opens BlackHole's
+  download page; it does not install it.
+- **Signing:** ad hoc, every binary inside and then the app.
+- **The image** holds the app, a shortcut to the Applications folder, and a short text
+  file with the first-run steps: approve it under Privacy & Security, install
+  BlackHole and restart, open it, allow the two prompts, set the call app's input.
+- **The build never touches a running tool:** it compiles into its own folder and
+  writes only under `dist/`, which git ignores.
 
 ## Getting better over time
 
