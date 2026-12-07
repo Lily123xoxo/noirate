@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleIdentifier</key>
+	<string>local.noirate.noirate-io</string>
+	<key>CFBundleName</key>
+	<string>noirate-io</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>Reads the microphone so the speaker sound can be removed from it.</string>
+	<key>NSAudioCaptureUsageDescription</key>
+	<string>Listens to what is sent to the speakers, as the reference to remove from the microphone.</string>
+</dict>
+</plist>

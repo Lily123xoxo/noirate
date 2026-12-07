@@ -1,0 +1,530 @@
+# Noirate: design
+
+Removes what the Mac's speakers are playing from the microphone, live, so people on a
+call hear the voice and not the music or stream playing in the room. It runs as a
+background daemon with a menu bar icon (decision 14).
+
+This file is the record of what has been decided and why. Add to it when something is
+settled; keep measurements with their date. The project was called echo-cancel before
+it was published; measurements and logs from that time used the old names.
+
+## The problem
+
+Discord's own echo cancellation only knows about Discord's sound. Music or a stream
+from another app goes out of the speakers, into the microphone, and on to the call.
+Noise removers (Krisp, DPDFNet) only hear the microphone, so they have to guess what
+is unwanted, and a streamer's voice is still a voice.
+
+The Mac knows exactly what it sends to the speakers. Using that as a reference and
+subtracting it from the microphone is echo cancellation, and that is what this does.
+
+## What the spike showed (2026-12-07)
+
+MacBook Pro M6, macOS 27.3, built-in speakers and microphone, Background Music app
+running as the default output. The spike was throwaway code and is not part of this
+repository.
+
+| Question | Result |
+| --- | --- |
+| Can the microphone and the speaker feed be captured on one clock? | Yes. One private combined device, 48 kHz, no gaps in 30 s. The microphone trailed the feed by 45.2 ms, varying 0.17 ms over the recording. |
+| Music alone, how much quieter? | 18 dB on average (12 to 24). Cleaned level about -63 dBFS, from -42 raw. |
+| With noise suppression added after? | About -71 dBFS in the quiet part. Voice level unchanged. |
+| Voice level while talking over music | -32 dBFS raw, -33 cleaned. |
+| By ear | Music alone: very slightly audible. Under a voice: very quiet, almost not noticeable. |
+| Left and right speaker feeds kept separate, or mixed to one? | Separate is better: on a made-up recording the stream under a voice came out 16 dB quieter with separate feeds, 13 dB mixed. |
+| Loud artefacts | None. The safety cap never triggered. |
+
+## Measured since the spike
+
+First take (`data/corpus/2026-12-07_172424_first-take`), replayed through the project's
+pipeline on 2026-12-07. "Quieter" is the per-second average over seconds 3 to 10,
+where only the speakers were sounding.
+
+| Config | Speakers alone | Cleaned level | Voice level |
+| --- | --- | --- | --- |
+| Default | 18.2 dB quieter | -63.0 dBFS (raw -42.4) | -33.1 dBFS (raw -32.3) |
+| Default, left and right mixed to one | 18.3 dB quieter | | |
+| Default, 45 ms delay hint | no change after the first second | | |
+| Default plus noise suppression | 27.8 dB quieter | -71 dBFS | -33.3 dBFS |
+
+- **Separate left and right made no difference on this take** (18.2 against 18.3 dB).
+  The case for it rests on made-up recordings so far (38.6 against 20.4 dB on the
+  test suite's stereo signal). It stays the default because it costs nothing; settle
+  it with real takes of wide stereo music.
+- **The delay hint is not worth pursuing.** The canceller finds the delay itself. It
+  also only accepts a hint while echo cancellation is on, so the pipeline ignores
+  `stream_delay_ms` otherwise.
+- **Speed:** 0.07 ms per 10 ms block on average, 0.58 ms at worst.
+
+## First live test in Discord (2026-12-07)
+
+After the reboot that BlackHole needed, `noirate live` ran with the default config
+and Discord's input set to BlackHole 2ch. By ear, on the call: "working brilliantly".
+
+- BlackHole's input carried the cleaned sound at the level the tool reported sending
+  (-57 dBFS in a quiet room).
+- Over the first five minutes, 159 seconds of them with speaker sound: a steady 100
+  to 101 blocks a second, no safety-cap triggers, no blocks replaced with silence, none
+  dropped by `noirate-io`.
+- The slowest block took 6.75 ms against a 10 ms budget; typical is under 1 ms. One
+  outlier, cause not looked into.
+- `noirate-io` filled in silence 15 times because no cleaned block was waiting: 14 in the
+  first second after starting, 1 later. Each is at most one device callback, about
+  10 ms. Starting with a block or two already queued should remove the first 14.
+
+## Decisions
+
+1. **The canceller is WebRTC's**, through the `livekit` Python package
+   (`rtc.AudioProcessingModule`). It runs at 48 kHz on 10 ms blocks. This is what the
+   spike proved. It exposes four switches (echo cancellation, high-pass filter, noise
+   suppression, gain control) and a delay hint.
+2. **The reference is a tap on the real speaker device**, not on the default output.
+   A virtual default output (Background Music) only forwards to the real device, so
+   tapping the real one gives exactly what reaches the room. Left and right are kept
+   separate.
+3. **One combined device** holds the microphone (its clock leads), the speaker tap,
+   and the device the cleaned sound is played to. Core Audio keeps them in step.
+4. **A small Swift program, `noirate-io`, does device work and nothing else.** All
+   processing is Python. They exchange fixed 10 ms blocks over pipes (format below).
+5. **One processing path.** Live running and replaying a recording go through the
+   same `Pipeline` class with the same `Config`, so a score measured on recordings is
+   a score for the live tool.
+6. **The cleaned sound reaches Discord through BlackHole 2ch**, a virtual audio
+   device: `noirate-io` plays into it, Discord uses it as its microphone.
+7. **Safety rules**, so a bug cannot become a loud noise on the call:
+   - Output is capped at 6 dB over the loudest the raw microphone has been in the
+     last 0.3 s. A strict "never louder than the microphone" rule is wrong: where the
+     speaker sound and the voice partly cancel in the air, correct output is briefly
+     louder than the microphone.
+   - If processed blocks stop arriving, `noirate-io` plays silence, never stale or
+     partial data.
+   - Samples are clamped to the valid range before they are played.
+   - The speaker tap only listens. It never mutes or re-routes anything.
+8. **Recordings never go into git.** They hold the user's voice, what they listen to
+   and, in a call, other people's voices. They live in `data/`, which git ignores. Numbers
+   (scores, configs) are committed, in `results/`.
+
+9. **Problems are found, not invented** (decided 2026-12-07). The tool watches its own
+   numbers for anything that looks like an error or a glitch, and only then, where
+   saving sound is on (decision 10), saves the sound around that moment. Made-up test
+   cases and settings comparisons are tools for checking a fix, not the source of what
+   to fix.
+10. **What is kept** (amended 2026-12-07). Numbers always: about 1 MB an hour. Sound
+    only when the local settings file, `data/settings.json`, has `"save_clips": true`.
+    Without it, as on a fresh install, the live tool saves no sound and holds none
+    beyond the last 2 s the leak check reads; detections are still logged. With it on:
+    clips around a detected problem, a moment the user marks by hand, and runs started
+    with `--record`.
+    - **Why off by default.** The clips are what drives finding problems on the
+      maintainer's Mac, where the file turns them on. On anyone else's Mac they would
+      quietly save recordings of that person's microphone and of the people they talk
+      to.
+    - **Only the file turns it on.** Nothing in the menu bar app or on the command line
+      does: the app only reads the file, to decide whether to show "Save the last
+      minute as a problem", and `mark` and `live --record` refuse with a sentence that
+      names the file. `live` reads it once when it starts and says in one line whether
+      saving sound is on.
+    - **The file is the person's own.** It is in `data/`, which git ignores, so a choice
+      made on one Mac is never published. It holds settings that do not change the
+      sound, kept apart from `Config` so they never enter a config's digest or a score.
+      A missing file means the defaults; an unknown key or a value of the wrong kind is
+      an error saying what to fix, as in configs.
+
+    Recording everything would be about 1.4 GB an hour, and the speaker feed includes
+    the voices of the people on the call. Clips have a hard cap on disk. Details under
+    "Watching for problems".
+
+11. **It starts by itself** (decided 2026-12-07), through a small menu bar app that opens
+    at login. Details under "Starting by itself".
+
+12. **It is published on GitHub as open source under GPL-3.0-or-later** (decided
+    2026-12-07). GPL-3.0 is what BlackHole's maker asks of projects that use it, and
+    every Python dependency is Apache-2.0 or BSD-style and compatible with it. The
+    public repository starts from a fresh history. Not the App Store (see "Licences
+    and similar tools"). It is free and not for sale.
+
+13. **The repository says plainly how it is made** (decided 2026-12-07): the code is
+    written by AI; the maintainer decides what is built, makes the architectural
+    decisions, reviews the work and tests it; clips of glitches on the maintainer's Mac,
+    where saving sound is turned on (decision 10), are analysed with AI. The assistant
+    instructions file is part of the repository.
+
+14. **It is named Noirate and presented as a no-frills, set-and-forget daemon** (decided
+    2026-12-07). The name is read as "no irate", with a nod to "narrate". The pitch: no
+    echo of your music or stream on Discord and other call apps. Install once, it starts
+    at login, wakes when Discord opens, and needs no window and no settings. Its only
+    visible part is the menu bar icon. The README says what it does in its own terms and
+    does not describe it by comparison with other tools. The command is `noirate`,
+    the Python package `noirate`, the device program `noirate-io` and the app
+    `Noirate.app` (bundle identifier `local.noirate.app`).
+
+15. **The icon** (decided 2026-12-07) is a tile split down the middle, light on the left
+    and dark on the right, with a dot at the centre: three rings on the light side and
+    only the innermost carrying across to the dark side. Echo on one side, none on the
+    other. `assets/icon.svg` is the drawing, `assets/app-icon.svg` the same with the
+    margins macOS expects, and `assets/Noirate.icns` is built from that and copied into
+    the app by `scripts/build-app.sh`.
+
+## How the pieces fit
+
+```
+speakers  <---- everything the Mac plays
+    |  (tap, listen only)
+    v
+ noirate-io  ---- 10 ms blocks: mic + left + right ---->  Pipeline (Python)
+ (Swift)  <--- 10 ms blocks: cleaned ----------------  canceller, safety cap,
+    |                                                  optional later stages
+    v
+BlackHole 2ch  ---->  Discord's microphone
+```
+
+### Block format between `noirate-io` and Python
+
+- `noirate-io stream` writes one line of JSON to standard output, then raw blocks.
+  The line: `{"rate": 48000, "block": 480, "mic_channels": 1, "reference_channels": 2}`.
+- Each block out is 480 frames of 32-bit little-endian floats, interleaved
+  `mic, left, right`: 5760 bytes.
+- With `--play-to <device uid>`, it reads blocks from standard input: 480 mono
+  32-bit little-endian floats, 1920 bytes each, and plays them to that device.
+- Everything a person should read goes to standard error.
+
+### What `noirate-io` does at the edges
+
+- **Stream order.** Core Audio lists a combined device's streams as its sub-devices in
+  the order they were given, then the taps. `noirate-io` reads that order back from the
+  device and stops if the counts do not match, rather than assume microphone first.
+  (Probed 2026-12-07: Background Music, microphone and a stereo tap came out as 2, 1, 2
+  channels.)
+- **Where it will play.** `--play-to` refuses the speakers being tapped, the default
+  output and the default alert output, so the cleaned sound cannot be sent somewhere
+  that would be heard or fed back. It also refuses a device not running at 48 kHz.
+- **When Python falls behind.** Up to 500 ms of capture is held; past that, whole
+  blocks are dropped and counted, so the stream can have gaps after a stall. On the
+  playing side at most 100 ms is queued; older blocks are dropped.
+- **Exit codes.** 0 for a normal stop (a pipe closed, or a signal), 1 for a failure a
+  person has to fix, with a sentence on standard error, 64 for bad usage, and 2 when
+  the devices are not delivering sound right now, so waiting and starting again may fix
+  it. It exits 2 if no device callback arrives for 2 s.
+  `noirate live` itself exits 3 when another copy is already running, so the app
+  can tell that apart from a failure.
+- **What counts as "try again" (2).** No callbacks for 2 s; the combined device cannot
+  be made, attached to or started; no default microphone, or no speaker device, at the
+  moment it starts. These are what a sleep, a wake or a device change looks like. Not
+  2: no microphone permission, the speaker tap cannot be made (the system audio
+  permission), a device at the wrong rate, a device UID that was given and is not
+  found, stream layouts that do not match. Those need a person, and waiting would only
+  hide them. Python reads the code, not the sentence: `helper.DevicesUnavailable`.
+- **Waits for two blocks before playing**, at the start and again after running empty,
+  so the first second no longer plays gaps (the first live session had 14). This adds
+  10 ms of delay. Not yet confirmed while actually playing.
+- **Needs macOS 15**, for Swift's built-in atomics. The taps alone need 14.2.
+
+### What a live session leaves behind
+
+- Every session gets a folder in `data/sessions/` with `metrics.jsonl` (one line a
+  second: levels of the raw microphone, the speaker feed and the cleaned output,
+  safety-cap triggers, blocks processed, blocks replaced with silence, the slowest
+  block, blocks `noirate-io` dropped) and, when it stops, a `take.json` of kind `session`.
+- Nothing else, unless `data/settings.json` turns saving sound on (decision 10). With
+  it off, the only sound in memory is the last 2 s of microphone, speaker feed and
+  cleaned output, for the leak check; `events.jsonl` still lists every detection, each
+  with `started_clip` false, and `metrics.jsonl` is the same as with it on.
+- The session's own sound is written only with `--record`, which is refused while
+  saving sound is off. If the process crashes mid-session those WAV files have wrong
+  headers, because they are only finalised on a clean stop.
+- With saving sound on, `mark` copies the last 60 seconds out as a `problem` take in
+  the corpus without stalling the loop. With it off, `mark` does not ask the live tool
+  and says saving sound is off, naming the file; a mark signal that reaches the live
+  tool anyway saves nothing and says the same.
+- A dry run (`live --dry-run`) captures, cleans and logs but plays nowhere. Measured
+  on 2026-12-07: 99 to 101 blocks a second, slowest block 0.95 ms, nothing dropped.
+- While Discord's input is BlackHole 2ch and the live tool is not running, Discord
+  hears nothing at all. Start the tool first, or switch Discord back to the microphone.
+- Known wart: `noirate-io devices` lists the default outputs (Background Music) as places
+  to play to, though `stream --play-to` refuses them.
+
+**When the devices stop (2026-12-07).** The Mac went to sleep during a call. noirate-io
+stopped ("the combined device stopped delivering sound") and `live` exited 1 after 279
+s. The app's restarts at 19:14:09, 19:14:44, 19:19:55 and 19:24:16 each reached
+"Streaming." and failed the same way within 2 to 3 s, in moments the Mac was briefly
+awake, so the app's wait grew to 30 s. The restart at the real wake (19:36:59) failed
+too and the next worked at 19:37:30: Discord heard nothing for about half a minute after
+the Mac woke. Plugging in headphones or changing a device would do the same.
+
+Now `live` does not exit for this. When noirate-io exits 2, the session ends as if
+stopped (its `take.json` is written), it says the devices stopped and that it is
+waiting, and it starts noirate-io again every 2 s. The devices count as back only once
+the first block arrives, since noirate-io can say "Streaming." and still get nothing; tries
+that get no sound leave no session folder. When they are back it says so and starts a
+new session folder with a fresh `Pipeline`, because the canceller's state is stale
+after a gap. While waiting it says "still waiting" at most once a minute, with
+noirate-io's last sentence, and noirate-io's own lines are not passed on from each try, so a
+long wait does not fill `data/app.log`. The pid file is held throughout. Ctrl-C or
+SIGTERM while waiting stops within a quarter of a second and exits 0. A `mark` while
+waiting saves nothing and says so (with saving sound off it says that instead). A dry
+run does the same. Every other failure exits 1 as before. Not yet seen through a real
+sleep and wake.
+
+For `record`, "silent speakers" means no 10 ms block of the feed above -80 dBFS.
+
+### Takes
+
+A take is a folder: one recording and what is known about it. Live sessions are saved
+in the same shape, so anything recorded can be replayed.
+
+- `mic.wav`: raw microphone, mono, 48 kHz, 16-bit.
+- `reference.wav`: speaker feed, stereo, 48 kHz, 16-bit.
+- `cleaned.wav`: what the pipeline produced at the time, if anything.
+- `take.json`: kind, when, a note, labelled time ranges, and the config and code
+  version that produced `cleaned.wav`.
+
+Kinds:
+
+- `echo`: the speakers play, nobody talks. Real room, real speakers.
+- `voice`: someone talks, the speakers are silent.
+- `mixed`: both, recorded together, with ranges labelled (quiet until 10 s, and so on).
+- `problem`: saved with `mark` when something sounded wrong live.
+
+## Starting by itself
+
+`Noirate.app` is a menu bar app with no window. It does no sound work: it starts
+and stops the same `noirate live` that runs from Terminal, and keeps it running.
+
+- **Why an app and not a script run at login.** macOS ties microphone and system
+  audio permission to the app that asks. Run from Terminal, the permission is
+  Terminal's. An app of its own gets its own prompts, once, and shows up under
+  System Settings > Login Items, where it can be switched off.
+- **Opens at login**, registered with `SMAppService`.
+- **Only runs the tool while Discord is open**, by default: it starts `live` when
+  Discord launches and stops it when Discord quits. With Discord closed the microphone
+  is closed, nothing is listened to and nothing can be saved. A menu switch,
+  "Only while Discord is open", turns this off so it runs all the time.
+- **Keeps it running.** If `live` stops by itself while it should be running, the app
+  starts it again, waiting 2 s, then longer each time up to 30 s. If another copy is
+  already running (started from Terminal), it waits and tries again. Sleep, wake and
+  device changes no longer stop `live`: it waits for the devices itself (see "When the
+  devices stop").
+- **Menu:** what it is doing in one line (idle, running, restarting, or what went
+  wrong); "Save the last minute as a problem", which runs `mark`, shown only while
+  `data/settings.json` turns saving sound on; the Discord switch; "Quit". The app reads
+  that file when it opens and each time the menu opens, and never writes it: a missing
+  or unreadable file, or one the tool would refuse, hides the item. No menu item turns
+  saving sound on.
+- **What it runs:** `.venv/bin/noirate live` in the repo, whose path is written
+  into the app when it is built. It does not call `uv` or the network at login.
+  Output goes to `data/app.log`, kept under 1 MB.
+- **Built and installed by `scripts/build-app.sh`** into `~/Applications`, signed
+  ad hoc. Rebuilding the app changes its signature, so macOS asks for the two
+  permissions again; changing the Python code or `noirate-io` does not.
+- The app's logic (when to start, stop, wait and retry) is in a library with tests,
+  driven by fakes; the app itself is a thin shell around it.
+- The two permission prompts come when the tool first starts, which is when Discord
+  is first open, not when the app opens.
+- "Discord open" means the Discord app is running; closing its window does not count.
+- It registers to open at login only if it never has, so switching it off under
+  Login Items sticks.
+- If the app is force-quit, the tool it started may keep running. The next launch
+  then shows "another copy" until that one is stopped.
+- The tool only rebuilds `noirate-io` when a file under `Sources/noirate-io` or
+  `Sources/AudioIO` is newer than the binary, so changes to the app never cause a
+  compile at login.
+
+## Installing on another Mac
+
+`scripts/install.sh` takes a Mac with only the cloned repository to a working tool.
+
+- **It checks first and changes second.** It lists what is present and what is
+  missing, says what it is about to do, and asks once before doing it. `--check` only
+  reports; `--yes` does not ask. Running it again is safe.
+- **What it installs:** `uv` and BlackHole 2ch through Homebrew, the Python packages
+  from `uv.lock`, `noirate-io` built from source, and the menu bar app through
+  `scripts/build-app.sh`.
+- **What it will not install by itself:** Homebrew and Apple's command line developer
+  tools have their own installers. If one is missing it prints the exact command and
+  stops; run that, then run the script again. Homebrew counts as missing only when
+  `uv` or BlackHole 2ch still has to be installed, so a Mac that got `uv` another way
+  is not sent to install Homebrew for nothing. It checks the developer tools with
+  `xcode-select -p` before running `swift`, because `swift` on a Mac without them
+  opens Apple's install dialog.
+- **What it refuses:** macOS older than 15. On an Intel Mac it warns that nothing has
+  been tested there and carries on only with `--allow-intel`.
+- **It never builds over a running tool.** If Noirate, or a `noirate-io stream`
+  started from Terminal, is running and `noirate-io` or the app has to be built, it stops
+  and asks for it to be quit first. Steps that build nothing (`uv`, BlackHole) go ahead.
+- **Exit codes:** 0 done; 1 a step failed, named, with the command to run to see why;
+  2 stopped because something needs the person first, or `--check` found something
+  missing; 64 bad usage. It stops at the first failing step.
+- **Tested without installing anything:** `tests/test_install_script.py` runs it
+  against stub commands on `PATH`. `NOIRATE_BLACKHOLE_DRIVER` and
+  `NOIRATE_APPLICATIONS` move the two fixed places it looks. Not yet run on a
+  clean Mac.
+- **It ends with the steps only a person can do:** reboot if BlackHole was just
+  installed, open Noirate once, allow the microphone and system audio prompts, and
+  set the call app's input device to BlackHole 2ch.
+- Homebrew cannot pin versions. The script was written against BlackHole 2ch 0.7.1.
+
+## Getting better over time
+
+The loop, driven by real use. Steps 2 to 5 need saving sound turned on in
+`data/settings.json` (decision 10), as it is on the maintainer's Mac; without it only
+step 1 runs.
+
+1. **Watch.** While the tool runs live, each second's numbers are checked for the
+   signs of a problem listed below. Every detection is a line in the session's
+   `events.jsonl`, with the numbers that triggered it.
+2. **Clip.** A detection saves the 30 seconds around it (20 before, 10 after) as a
+   `problem` take: raw microphone, speaker feed, what was sent, and why it was saved.
+3. **Review.** `noirate events` lists what was caught, most recent first. Clips
+   are listened to and replayed to see what went wrong.
+4. **Fix and confirm.** A change to the settings or the code is replayed over the
+   clips it is meant to fix (`replay`, `listen`, `sweep`), and over the older clips to
+   see nothing got worse. Numbers go to `results/history.jsonl`.
+5. **Tune the watching.** A detector that fires on things that sound fine, or misses
+   something the user heard, gets its threshold changed here, with the clip that showed it.
+
+With saving sound on, the user can also save a moment by hand with
+`noirate mark "what I heard"`.
+
+### Watching for problems
+
+The thresholds are starting values, set from the first take and the first live
+session. They are constants in `watch.py`; change them there and here together.
+
+| Sign | What it means | Starting rule |
+| --- | --- | --- |
+| Speaker sound in the output | The canceller is leaking: speaker sound that was in the microphone is still in what was sent. | Over a 2 s window, less than 6 dB of the speaker sound in the microphone was removed, for 2 windows in a row. Not judged in the first 5 s of a session, when the speakers are silent, when the feed cannot be found in the microphone, or when the speaker sound is more than 13 dB under the rest of the microphone. |
+| Voice being cut | The output is much quieter than the microphone although nothing is playing. | Speakers silent for 2 s, microphone above -45 dBFS, cleaned more than 6 dB below it, for 2 s in a row. |
+| Too loud | Something made the output jump. | The safety cap triggered, or a cleaned sample above -1 dBFS that is also more than 1 dB above the loudest raw microphone sample of the same second. |
+| Broken stream | Sound was lost or late. | Any block replaced with silence, any block dropped by `noirate-io`, a second with fewer than 98 or more than 102 blocks, or silence filled in by `noirate-io`. The last two are not judged in the first 2 s, while the stream is starting: the first second of the 18:27 session on 2026-12-07 had 93 blocks with nothing lost, and was caught as a false alarm before this exception was added. |
+| Slow | Processing is close to its 10 ms budget. | A block that took more than 5 ms. Logged only: it never starts a clip. |
+
+Tuned after the first 45 minutes of real use (2026-12-07), which saved 12 clips, 11 with
+nothing wrong to hear. Three were "too loud" at 0.0 dBFS, but each time the raw
+microphone had itself peaked at -0.8 to 0.0 dBFS and the cap had not triggered: the voice was
+loud, the input clipped, and the output only matched it. Eight were "slow", blocks of
+5.1 to 14.0 ms with nothing audible; the one slow block that did lose sound was caught
+as "broken stream" too, so slow blocks are still logged but no longer clipped.
+
+How the leak is measured (2026-12-07). The first idea, checking whether the speaker
+feed can still be matched in the output with the `lag_ms` clarity figure, does not
+work: on the first take, while someone talked, the raw microphone scored 12 to 78 and the
+cleaned output 8 to 77, so no threshold separates a leak from a working canceller.
+The rule instead measures how many dB of the speaker sound in the microphone are gone
+from the output, counting only the part of each signal that follows the speaker feed,
+so a voice does not count as leaked sound.
+
+| Signal | dB of speaker sound removed |
+| --- | --- |
+| First take, cleaned, speakers only | 24 to 40 |
+| First take, cleaned, talking over the speakers | 12 to 17 |
+| Raw microphone (a full leak) | 0 |
+| Made-up leaks of 25, 50, 70 and 100% | 12, 6, 3 and 0 |
+
+A loud voice over quiet music drowns the measure, which is why windows where the
+speaker sound is far under the rest of the microphone are not judged.
+
+Rules for clips:
+
+- Clips are saved only while saving sound is on (decision 10). With it off nothing
+  starts a clip and none is counted against the limits below; the loop keeps a 2 s
+  buffer for the leak check instead of the two-minute one clips are copied from.
+- One clip covers everything detected inside its 30 seconds. At most one clip a minute,
+  and at most 20 a session; further detections are still logged.
+- Clips are `problem` takes in `data/corpus/`, with the detection in `take.json` and
+  the moment labelled.
+- All `problem` takes together may use 500 MB. Past that the oldest are deleted, clips
+  saved automatically before ones the user marked. Takes of other kinds are never deleted.
+- `mark` saves the last 60 seconds (only with saving sound on).
+- Checking runs on its own thread, off the audio loop. The leak check costs 22 to 30 ms
+  of that thread per window. **To watch:** one dry run with the check running every
+  second showed a single 21 ms block; a test with made-up blocks showed no added
+  delay, so the cause is not known. The "slow" sign will show whether live sessions
+  get slow blocks they did not have before (the first live session, without the
+  watcher, had one 6.75 ms block in five minutes). If they do, move the watcher to its
+  own process.
+
+What is written where:
+
+- `events.jsonl` in the session folder: one line per detection with `time`,
+  `elapsed_s`, `sign`, `detail` (a sentence), `numbers` and `started_clip` (always
+  false while saving sound is off). Created empty at the start, so an empty file means
+  nothing was caught. `noirate events` ends with a line saying there are no clips
+  when the settings file has saving sound off.
+- `metrics.jsonl` also carries `peak_dbfs` (loudest cleaned sample that second),
+  `mic_peak_dbfs` (loudest raw microphone sample that second) and
+  `noirate_io_filled` (times `noirate-io` played silence because no block was waiting).
+- A clip's `take.json` has `source` ("auto" or "marked"), `session`, and `events`, each
+  with `at_s`, its position in seconds from the clip's start. These keys are written
+  only when set; older `take.json` files still load.
+- The block-count rule skips the part-second at the end of a session.
+
+### Scoring with known answers
+
+Still available for checking a change, not the driver. Mixing an `echo` take with a
+`voice` take in software gives a microphone signal where both parts are known. Running
+the pipeline twice, once with the voice flipped upside down, separates what is left of
+each: adding the two outputs cancels the voice, subtracting cancels the stream.
+`sweep` runs configs over the corpus and appends to `results/history.jsonl`; a config
+becomes the default only if no clip gets clearly worse and it sounds better by ear.
+
+### How the scores are worked out, and where they stop being reliable
+
+- **Stream figures are averaged per second**: each second counts once, and digitally
+  silent seconds are skipped. This is the 18.2 dB of the first take; one average over
+  the same seconds would give 20.6. **Voice lost is one average over the whole
+  overlap**, because per second the pauses would measure room hiss, not the voice.
+- **Mixing:** the voice starts half-way through the echo take, so the first half
+  measures the stream alone. If the sum would pass full scale both are turned down
+  together, because clipping breaks the flip.
+- **The flip method has a floor when echo cancellation is on** (made-up signals,
+  2026-12-07). The canceller treats echo plus voice and echo minus voice slightly
+  differently, so some voice leaks into the "what is left of the stream" figure, about
+  22 dB below the voice whatever the real leftover is. "Stream under voice" therefore
+  tops out near 22, 28 and 34 dB at voice levels 0, 6 and 12 dB over the echo. A figure
+  near those means "at least this good", not a measurement.
+- **Voice lost reads high on made-up signals** (3.6 to 8.8 dB, and 2.5 dB with almost
+  no echo). How much is the canceller and how much the method is not settled; real
+  `voice` takes and listening will tell.
+- Nothing has been scored on real `echo` or `voice` takes yet: none exist.
+
+### Things to try, roughly in order
+
+- Noise suppression after the canceller (first take: 27.8 dB quieter against 18.2,
+  voice level unchanged). Needs more takes and a listening check before it is the default.
+- A gate that closes fully when only leftover speaker sound remains.
+- Following the speaker volume, so a volume change does not briefly leak.
+- Louder music, where laptop speakers distort and plain subtraction falls short.
+- DPDFNet (the fast-dpdfnet build) as a last stage on the cleaned signal.
+- Building WebRTC's canceller from source, which exposes many more settings than the
+  four switches. Started on 2026-12-07 and set aside: it means downloading and
+  compiling a large third-party codebase, which has to be agreed before it is done.
+
+## Licences and similar tools (checked 2026-12-07)
+
+- **BlackHole is GPL-3.0.** Its README: "You can use BlackHole as long as your app is
+  also licensed as GPL-3.0. For all other applications please contact Existential
+  Audio directly." BlackHole is installed separately through Homebrew, the tool only
+  plays sound into it, and this repository holds none of its code. Because the tool is
+  published, it is licensed GPL-3.0-or-later as that asks (decision 12). The other
+  options were to ask Existential Audio or to ship a virtual microphone of our own.
+- **Similar tools exist, as small one-person projects on GitHub**, none tried here:
+  Loopbacker (JacobCoffee/loopbacker; own virtual microphone, echo cancellation off by
+  default, FSL-1.1-MIT), Echoless (Haor/echoless; the closest to this design, plays into
+  BlackHole, MIT), VoiceBridge (bryantpa/voicebridge; SpeexDSP, own virtual microphone,
+  experimental, MIT), Anti-Bleed_mic (not validated on hardware) and, found later,
+  Unbleed (AndBobsYourUncle/unbleed). Nothing equivalent was found in the App Store, in
+  Homebrew, or from Rogue Amoeba, Elgato, Ecamm or SteelSeries. Loopbacker and
+  VoiceBridge show a virtual microphone without BlackHole is practical.
+- **The App Store is not an option as built:** a virtual microphone needs a system
+  audio driver, which a sandboxed App Store app cannot install. Tools like this are
+  distributed as notarised downloads or through Homebrew.
+
+## Known limits
+
+- Laptop speakers distort when loud; distortion cannot be subtracted, only suppressed.
+- The reference is taken before the speaker volume is applied, so a volume change
+  needs a moment of re-learning.
+- Headphones make all of this unnecessary: with no speaker sound there is nothing to cancel.
+- Reading the microphone through Core Audio does not raise the permission prompt by
+  itself; without permission it delivers silence. `noirate-io` asks explicitly. Terminal
+  needed a restart after permission was granted.

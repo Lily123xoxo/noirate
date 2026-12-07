@@ -1,0 +1,10 @@
+{
+  "reference": "stereo",
+  "echo_cancellation": true,
+  "high_pass_filter": true,
+  "noise_suppression": true,
+  "auto_gain_control": false,
+  "stream_delay_ms": null,
+  "output_gain_db": 0.0,
+  "safety_cap": { "headroom_db": 6.0, "window_ms": 300 }
+}

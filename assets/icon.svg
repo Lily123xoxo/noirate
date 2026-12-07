@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-label="Noirate">
+  <defs>
+    <clipPath id="tile"><rect width="512" height="512" rx="114"/></clipPath>
+    <clipPath id="left"><rect width="256" height="512"/></clipPath>
+  </defs>
+  <g clip-path="url(#tile)">
+    <rect width="512" height="512" fill="#121212"/>
+    <circle cx="256" cy="256" r="30" fill="#F4F1EA"/>
+    <circle cx="256" cy="256" r="78" fill="none" stroke="#F4F1EA" stroke-width="22"/>
+    <g clip-path="url(#left)">
+      <rect width="512" height="512" fill="#F4F1EA"/>
+      <circle cx="256" cy="256" r="30" fill="#121212"/>
+      <g fill="none" stroke="#121212" stroke-width="22">
+        <circle cx="256" cy="256" r="78"/>
+        <circle cx="256" cy="256" r="130"/>
+        <circle cx="256" cy="256" r="182"/>
+      </g>
+    </g>
+  </g>
+</svg>
