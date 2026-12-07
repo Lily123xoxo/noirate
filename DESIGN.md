@@ -830,6 +830,27 @@ runs in steps and stops at the first that fails, naming it.
   their licences, but their texts are not copied, because uv's Python does not include
   them; python-build-standalone lists them. Add them before a wider release.
 
+
+### First real launch of the standalone app (2026-12-07)
+
+Version 0.1.0, copied into /Applications on the maintainer's Mac (not downloaded, so
+macOS's "Open Anyway" step was not exercised).
+
+- It ran the tool from inside its own bundle, kept its data in
+  `~/Library/Application Support/Noirate`, asked for the two permissions under its
+  own name, and both the microphone and the speaker feed arrived: 100 blocks a
+  second, no gaps, slowest block 2.7 ms in the first half minute.
+- **Registering to open at login failed**: "The operation couldn't be completed.
+  Operation not permitted". macOS still held a login record for the same app at its
+  earlier location (`~/Applications`, the copy built from the repository), which had
+  just been deleted. Whether the failure is that stale record or something about a
+  copy in /Applications is not known. To find out: restart the Mac, open the app
+  again and read the first lines of `app.log`; it tries to register at every launch.
+  Until then the app can be added by hand under System Settings > General >
+  Login Items.
+- Still untried: the "Open Anyway" step on a downloaded copy, and a Mac without
+  BlackHole.
+
 ## Getting better over time
 
 The loop, driven by real use. Steps 2 to 5 need saving sound turned on in
