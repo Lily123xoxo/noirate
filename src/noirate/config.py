@@ -81,6 +81,7 @@ class Config:
     stream_delay_ms: int | None = None
     output_gain_db: float = 0.0
     safety_cap: SafetyCap = field(default_factory=SafetyCap)
+    protect_voice: Literal["off", "careful", "eager"] = "off"
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> "Config":
@@ -112,6 +113,12 @@ class Config:
             if delay < 0:
                 raise ConfigError("stream_delay_ms must be 0 or more, or null.")
 
+        protect = data.get("protect_voice", default.protect_voice)
+        if protect not in ("off", "careful", "eager"):
+            raise ConfigError(
+                f'protect_voice must be "off", "careful" or "eager", not {protect!r}.'
+            )
+
         gain = _number(data.get("output_gain_db", default.output_gain_db), "output_gain_db")
         cap = data.get("safety_cap")
         safety_cap = default.safety_cap if cap is None else SafetyCap.from_dict(cap)
@@ -121,12 +128,17 @@ class Config:
             stream_delay_ms=delay,
             output_gain_db=gain,
             safety_cap=safety_cap,
+            protect_voice=protect,
             **switches,
         )
 
     def to_dict(self) -> dict[str, Any]:
-        """Plain JSON-ready values; `Config.from_dict(c.to_dict()) == c`."""
-        return {
+        """Plain JSON-ready values; `Config.from_dict(c.to_dict()) == c`.
+
+        `protect_voice` is written only when it is not "off", so every config from before
+        it existed keeps its digest (results files and replay file names use it).
+        """
+        data = {
             "reference": self.reference,
             "echo_cancellation": self.echo_cancellation,
             "high_pass_filter": self.high_pass_filter,
@@ -136,6 +148,9 @@ class Config:
             "output_gain_db": self.output_gain_db,
             "safety_cap": self.safety_cap.to_dict(),
         }
+        if self.protect_voice != "off":
+            data["protect_voice"] = self.protect_voice
+        return data
 
     @classmethod
     def load(cls, path: Path = DEFAULT_PATH) -> "Config":

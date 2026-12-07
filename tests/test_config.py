@@ -23,6 +23,7 @@ def test_round_trip_through_json() -> None:
         stream_delay_ms=45,
         output_gain_db=-3.5,
         safety_cap=SafetyCap(headroom_db=3.0, window_ms=500),
+        protect_voice="careful",
     )
     assert Config.from_dict(json.loads(json.dumps(config.to_dict()))) == config
 
@@ -53,6 +54,8 @@ def test_unknown_keys_are_rejected(data: dict) -> None:
         {"stream_delay_ms": 4.5},
         {"output_gain_db": "loud"},
         {"safety_cap": {"window_ms": 0}},
+        {"protect_voice": True},
+        {"protect_voice": "on"},
     ],
 )
 def test_bad_values_are_rejected(data: dict) -> None:
@@ -76,3 +79,12 @@ def test_digest_is_short_stable_and_follows_settings() -> None:
     assert Config(noise_suppression=True).digest() != a.digest()
     # Pinned so an accidental change to the digest recipe shows up: results files use it.
     assert Config().digest() == "3e7d7efd42"
+
+
+def test_protect_voice_is_written_only_when_on() -> None:
+    """So configs from before the setting keep their digests (results files use them)."""
+    assert "protect_voice" not in Config().to_dict()
+    assert Config.from_dict({"protect_voice": "off"}).digest() == Config().digest()
+    assert Config(protect_voice="careful").to_dict()["protect_voice"] == "careful"
+    assert Config(protect_voice="careful").digest() != Config().digest()
+    assert Config(protect_voice="careful").digest() != Config(protect_voice="eager").digest()

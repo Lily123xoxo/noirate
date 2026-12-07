@@ -6,8 +6,10 @@ the sound is driven by `Config`.
 
 Per block: the speaker feed goes to the canceller first (`process_reverse_stream`),
 then the microphone (`process_stream`, which cleans it in place). WebRTC's module
-takes 16-bit samples, so both are rounded to 16 bits on the way in. After it come the
-output gain, the safety cap and the clamp to -1..1.
+takes 16-bit samples, so both are rounded to 16 bits on the way in. With
+`protect_voice` on, the canceller's output is blended with a voice-safe path (see
+`noirate.voice_guard`). After that come the output gain, the safety cap and the clamp
+to -1..1.
 """
 
 import math
@@ -18,6 +20,7 @@ from livekit import rtc
 
 from noirate.audio import BLOCK, RATE, SCALE
 from noirate.config import Config
+from noirate.voice_guard import Blend, LinearEcho
 
 
 @dataclass
@@ -58,6 +61,10 @@ class Pipeline:
     - `stream_delay_ms`: when set, passed to the canceller before every microphone block
       as a hint of how far the microphone trails the feed. WebRTC requires it only when
       echo cancellation is on, so it is ignored when that is off.
+    - `protect_voice`: "off" by default. "careful" or "eager": our own linear filter
+      subtracts the predicted music, a second module with a silent feed (the same
+      filtering, no suppression) runs on the result, and the output moves towards that
+      copy while the voice clearly stands above the music (`noirate.voice_guard`).
     - `output_gain_db`: applied after the canceller, before the cap.
     - `safety_cap`: each output block's RMS may be at most `headroom_db` over the
       loudest raw-microphone block RMS of the last `window_ms` (this block included);
@@ -87,6 +94,23 @@ class Pipeline:
         self._ref_bytes = bytearray(BLOCK * channels * 2)
         self._ref_pcm = np.frombuffer(self._ref_bytes, dtype=np.int16).reshape(BLOCK, channels)
         self._ref_frame = rtc.AudioFrame(self._ref_bytes, RATE, channels, BLOCK)
+
+        self._guard: tuple[LinearEcho, Blend, rtc.AudioProcessingModule] | None = None
+        if config.protect_voice != "off":
+            safe = rtc.AudioProcessingModule(
+                echo_cancellation=config.echo_cancellation,
+                noise_suppression=config.noise_suppression,
+                high_pass_filter=config.high_pass_filter,
+                auto_gain_control=config.auto_gain_control,
+            )
+            self._guard = (LinearEcho(), Blend(config.protect_voice), safe)
+            self._safe_bytes = bytearray(BLOCK * 2)
+            self._safe_pcm = np.frombuffer(self._safe_bytes, dtype=np.int16)
+            self._safe_frame = rtc.AudioFrame(self._safe_bytes, RATE, 1, BLOCK)
+            # The safe copy hears silence from the speakers, in the same channel layout.
+            self._silent_frame = rtc.AudioFrame(
+                bytearray(BLOCK * channels * 2), RATE, channels, BLOCK
+            )
 
         self._mic_scratch = np.empty(BLOCK, dtype=np.float32)
         self._ref_scratch = np.empty((BLOCK, channels), dtype=np.float32)
@@ -134,6 +158,7 @@ class Pipeline:
         np.clip(mic, -1.0, 1.0, out=raw)
         np.nan_to_num(raw, copy=False)
         mic_power = float(np.dot(raw, raw)) / BLOCK
+        safe = self._voice_safe(raw, reference) if self._guard is not None else None
         _quantize(raw, self._mic_pcm)
         if self._delay_ms is not None:
             self._apm.set_stream_delay_ms(self._delay_ms)
@@ -141,6 +166,11 @@ class Pipeline:
 
         out = np.empty(BLOCK, dtype=np.float32)
         np.multiply(self._mic_pcm, np.float32(1 / SCALE), out=out)
+        if safe is not None:
+            out_power = float(np.dot(out, out)) / BLOCK
+            amount = np.float32(self._guard[1].update(self._guard[0], out_power, mic_power))
+            if amount > 0:
+                out += amount * (safe - out)
         if self._apply_gain:
             np.multiply(out, self._gain, out=out)
 
@@ -159,6 +189,19 @@ class Pipeline:
         stats.blocks += 1
         stats.peak = max(stats.peak, float(out.max()), -float(out.min()))
         return out
+
+    def _voice_safe(self, raw: np.ndarray, reference: np.ndarray) -> np.ndarray:
+        """The microphone with the predicted music subtracted, through the silent-feed
+        module: the same filtering as the canceller's output, nothing suppressed."""
+        echo, _, module = self._guard
+        reference = np.nan_to_num(np.clip(reference, -1.0, 1.0))
+        left = echo.process(raw, reference).astype(np.float32)
+        _quantize(left, self._safe_pcm)
+        module.process_reverse_stream(self._silent_frame)
+        if self._delay_ms is not None:
+            module.set_stream_delay_ms(self._delay_ms)
+        module.process_stream(self._safe_frame)
+        return self._safe_pcm * np.float32(1 / SCALE)
 
     @property
     def stats(self) -> PipelineStats:

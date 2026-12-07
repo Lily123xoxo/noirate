@@ -170,6 +170,190 @@ driver is being removed. A `mixed` take of wide stereo music, with the user talk
 a known second, would show how much of the user's voice the canceller takes away in
 two-channel mode, which none of the clips can separate.
 
+## The voice while music plays (2026-12-07)
+
+The user reported that with music playing their voice "can sound a bit rough around the
+edges and lossy", where the first test that day had sounded very good. Removing music
+with nobody talking was fine (about 22 dB). What hurts is what the canceller's
+suppression stage does to the voice. Tonight the music at the microphone was louder than
+in the first test, with the speaker feed up to about -22 dBFS against about -37.
+
+**How it was measured.** A `voice` take could not be used as it is (none exists), so the
+user recorded 22 s of talking with the speakers silent (`..._213848_voice-alone`; its 16
+s from 6 s on, after the feed went silent, are the clean voice: -36 to -43 dBFS a second,
+peak -19.8). It was mixed in software with three real music-only stretches: the
+problem take `..._212210_...` from 0 to 29.5 s and from 33 to 60 s (checked: music only,
+apart from a short speech-like sound at 29.7 to 32.8 s, which is left out), and
+`..._212444_...` from 6 to 30 s, quieter music. The voice keeps its own level and the
+music in the microphone is turned to sit 12, 6, 0 and -6 dB under, at and over it
+(power over the voice's 16 s, pauses included), the range seen between the first test
+and tonight. Turning only the microphone's music down is what the Mac's volume does now,
+since the tap is taken before the volume. Each case is run twice, voice flipped the
+second time (the flip method, below), after running the music once first so the
+canceller has learned the room as it has live. Speeds are per 10 ms block on this Mac.
+
+Two things about WebRTC's module had to be found first:
+
+- **It is not a plain wire even when it removes nothing.** With echo cancellation on and
+  the speakers silent it delays the microphone by about 9 ms and changes its phase (its
+  band-splitting filters), and every setting with any switch on removes everything above
+  16 kHz. So the clean voice to compare against is the voice run through the default
+  config with silent speakers, not the recording itself. Through that, the voice's
+  energy is within 1 dB of the recording in every band.
+- **The high-pass switch and the delay hint change nothing** while echo cancellation is
+  on: every figure below came out identical with them.
+
+**The measures**, all against that clean voice, over the 16 s:
+
+| Measure | What it means |
+| --- | --- |
+| Voice lost | How much quieter the voice comes out, on average. |
+| Speech moments cut by 6 dB | Share of the 20 ms moments with speech in them where the voice came out more than 6 dB (half as loud or less) under the clean one. This is "lossy": syllables and word ends dropping away. Worked out from the part of the output in step with the clean voice, band by band, so leftover music does not count. |
+| Voice match | Scale-invariant signal-to-distortion ratio, per second with speech, median: how much of what comes out is the clean voice, against everything else (missing bits, distortion), in dB. 20 or more is close to clean; under 10 is clearly processed. "Voice match" uses the flip's voice part; "output match" uses the plain output, music leftovers included: what the call hears. |
+| Music removed under the voice | dB of the music gone while the user talks. The flip's music part has voice in it about 22 dB under the voice (see "How the scores are worked out"). That leak is the voice times real gains, so per time and frequency the part in step with the clean voice is taken out, which removes half of the real leftover on average, and 3 dB is added back. On made-up signals this is exact without the canceller and lowers the floor by 9 to 11 dB with it (an echo 39 dB under the voice read 0.4 dB removed, where the flip alone read -8.7). |
+| Music removed alone, in pauses | The same with nobody talking: before the voice starts, and in the voice's own pauses (100 ms pieces 30 dB under its loudest). |
+
+**How bad it is (default config), music turned down at the Mac's volume:**
+
+| Voice against music at the mic | +12 dB | +6 dB | 0 dB | -6 dB |
+| --- | --- | --- | --- | --- |
+| Voice lost | 2.6 dB | 3.9 | 5.9 | 10.7 |
+| Speech moments cut by 6 dB (by 12 dB) | 35% (21%) | 50% (26%) | 66% (30%) | 86% (36%) |
+| Voice match, median second | 5.8 dB | 3.3 | 1.6 | 2.1 |
+| Output match | 3.3 dB | 1.6 | 0.3 | -1.4 |
+| Lost by band, 100-250 / 1k-2k / 2k-4k / 8k-16k Hz | 1.9 / 5.0 / 5.1 / 11.5 dB | 2.9 / 6.8 / 8.3 / 14.9 | 4.3 / 8.6 / 11.4 / 17.4 | 7.0 / 11.0 / 14.2 / 18.4 |
+| Music removed under the voice; alone | 12.9; 21.2 dB | 17.5; 21.8 | 21.3; 22.1 | 24.4; 22.0 |
+
+So even with the voice 12 dB over the music, a third of speech moments are cut by half
+or more, and the top of the voice (above 1 kHz, most of all above 8 kHz) goes first,
+which is what makes it dull and broken. Tonight's clips put the voice between about 4
+dB under and 2 dB over the music at the microphone, where it loses about 5 to 9 dB on
+average and two-thirds to four-fifths of speech moments are cut. The first test had it
+about 14 dB over: hence "very good" then. The cuts come and go every few tens of milliseconds (the gain jumps by 2 to
+2.5 dB from one 10 ms step to the next on average), which is the roughness.
+
+**It follows the feed, not just the music in the room.** With the music turned down 30 dB
+in the microphone and the feed unchanged, 28 to 54% of speech moments were still cut.
+Turning the feed down by the same amount as the music (music turned down in the app,
+not the Mac) behaves erratically: 1 to 59% cut, case by case, because the canceller
+stops working properly on quiet feeds. Scaling the feed down inside the tool does cut
+less voice, but the canceller then stops removing the music (alone: 17, 13 and 4 dB
+removed with the feed 6, 12 and 20 dB down). Not a fix.
+
+**Music volume, as advice.** With the Mac's volume, from the table above: going from the
+music 6 dB louder than the voice at the microphone to level with it brings the voice
+lost from 10.7 to 5.9 dB and the moments cut from 86 to 66%; 6 dB lower again, 3.9 dB and
+50%; 6 dB more, 2.6 dB and 35%. Past that it hardly improves (+18: 2.1 dB, 27%; +24:
+2.0 dB, 25%): some damage stays whenever music plays. Each 6 dB down helps most where it
+is loudest.
+
+**What the existing settings do** (same cases):
+
+| Setting | Voice lost, +12 / 0 / -6 dB | Moments cut by 6 dB | Music removed alone |
+| --- | --- | --- | --- |
+| Default | 2.6 / 5.9 / 10.7 | 35 / 66 / 86% | 21-22 dB |
+| High-pass off, delay hint 0 or 46 ms | identical to the default | | |
+| Noise suppression on (against the voice through it, silent speakers) | 2.1 / 7.3 / 15.9 | 32 / 71 / 92% | 33-34 dB |
+| Gain control on | turned up 1 to 10 dB | 18 / 23 / 35% | 6-7 dB: the music comes back |
+| Mono reference | 2.3 / 4.3 / 7.3 | 27 / 51 / 70% | 13.6 dB: music 8 dB louder |
+| `output_gain_db` | only the level: the voice and the music move together | | |
+
+None protects the voice without bringing music back.
+
+**What was built: `protect_voice`, off by default** (`noirate.voice_guard`, and
+`Pipeline`). With it on:
+
+1. A two-channel adaptive filter of our own (partitioned-block, frequency domain, 160 ms,
+   with the step size of SpeexDSP's canceller, which slows when a voice is present)
+   predicts the music in the microphone and subtracts it. Alone it removes about 13 dB of
+   the music in this room, at most (laptop speakers are not linear), and leaves the voice
+   whole: voice match 20 to 33 dB, no moments cut.
+2. A second copy of WebRTC's module, given a silent feed, runs on what the filter left.
+   It has exactly the canceller's filtering and delay and suppresses nothing.
+3. The output moves from the canceller's towards that copy while the voice clearly stands
+   out; quickly in (half the way each 10 ms), slowly out (about 200 ms).
+
+How "the voice stands out" is decided is the whole difference. Two ways were kept, so they
+can be compared by ear: `"protect_voice": "eager"` blends when the voice stands 8 to 18
+dB over the music the filter thinks it left; `"careful"` only when two witnesses agree,
+each against its own level over the last 3 s (a 20th percentile, as noise-floor trackers
+do): the filter's leftover over its prediction (10 to 20 dB over usual) and the
+canceller's output over the microphone (4 to 8 dB over usual). With music alone both sit
+at their usual level; a voice lifts both. If someone talks for 3 s without a pause the
+usual levels rise and it backs off, towards the canceller.
+
+| | Default | Careful | Eager |
+| --- | --- | --- | --- |
+| Voice lost, +12 / +6 / 0 / -6 dB | 2.6 / 3.9 / 5.9 / 10.7 | 1.6 / 2.3 / 3.3 / 6.3 | 0.3 / 0.6 / 1.1 / 2.2 |
+| Moments cut by 6 dB | 35 / 50 / 66 / 86% | 22 / 29 / 39 / 55% | 2 / 6 / 11 / 23% |
+| Output match | 3.3 / 1.6 / 0.3 / -1.4 | 9.2 / 7.7 / 5.8 / 3.7 | 22.2 / 18.0 / 13.2 / 8.4 |
+| Music removed under the voice | 12.9 / 17.5 / 21.3 / 24.4 | 14.9 / 18.3 / 20.3 / 22.6 | 12.8 / 14.5 / 16.5 / 18.5 |
+| In the voice's pauses | 18.6 / 21.3 / 22.9 / 23.0 | 13.6 / 19.0 / 21.8 / 23.0 | 9.1 / 15.3 / 20.4 / 22.3 |
+| Alone, after learning | 21.2 to 22.1 | the same | 20.6 to 21.3 |
+| Real clips, seconds of music alone, against the default | | +1.0 dB on average | +4.0 dB on average, up to +21 |
+| Per block, average (worst) | 0.07 ms (0.14) | 0.42 ms (1.5) | 0.38 ms (1.2) |
+
+The last but one row is on the real clips where the user talked over music (the first
+take, `..._205819_...`, `..._212745_...`, `..._212210_...`, `..._212444_...`), played
+from a fresh start: seconds the default's output counts as music only (under -52 dBFS).
+There "eager" goes wrong: the filter's estimate of what it left misses the speakers'
+distortion, so loud passages and the seconds just after it has learned the room look
+like a voice. The mixes did not show this, because there the music had already been
+learned and was turned down in the microphone with its distortion. "Careful" adds 1.0 dB
+on average there, and single seconds up to 9 to 13 dB on two clips, which may be voice
+the default had removed entirely (those clips have talking in them) or false triggers:
+nothing can tell without listening. In seconds with talking, the output on the three
+clips with real talking is 0.3 to 0.6 dB louder with "careful" and 0.7 to 2.2 dB with
+"eager", about what the mixes predict for a voice well over the music.
+
+Tried and dropped: the filter in front of the canceller (the canceller then removes 1.5
+to 2.5 dB less music alone); a per-band floor on the canceller's suppression from the filter's
+estimate (keeps the voice like "eager", but music alone only 16 to 17 dB removed, and 10
+ms more delay).
+
+**Not changed:** the default stays as it was, `protect_voice` is "off", and a config
+without it has the same digest as before. `configs/protect-voice-careful.json` and
+`configs/protect-voice-eager.json` are the default plus the setting. Recommendation for
+listening first: "careful". It roughly halves the damage at tonight's levels (6.3 dB lost
+and 55% of moments cut, against 10.7 dB and 86%) for about 1 dB more music when nobody
+talks and a few dB more in the pauses between words. "Eager" sounds closest to the clean
+voice under the mixes but lets music back on real loud passages.
+
+**Files for listening** (git ignores `data/`): `data/listening/2026-12-07-voice-over-music/`.
+Folders 1 to 4 are the first music stretch with the voice 12 dB over, 6 dB over, level
+with and 6 dB under the music; 5 is the louder stretch with bursts, 6 the quieter music,
+both at level; each has `clean-voice.wav`, the voice as the tool gives it with silent
+speakers. Folders 7 to 10 are copies of real clips: the first take, two clips of talking
+over music, and the problem take of music alone with one short burst. In each:
+`mic.wav` (what the microphone heard), `listen-default-...`,
+`listen-protect-voice-careful-...` and `listen-protect-voice-eager-...`. These replay from
+a fresh start, so the first seconds are the canceller learning the room.
+
+**Still open:**
+
+- Listening: whether "careful" is better by ear, and whether the extra music in pauses
+  is heard. Then whether it becomes the default.
+- The extra seconds on the two real clips: voice or false trigger.
+- "Careful" with noise suppression (the voice-safe copy then gets it too): not measured.
+- `score.py` still has the old measures. The ones above (the clean voice through the
+  module, moments cut, the in-phase music measure) live in a scratch harness and should
+  move into it, with the voice-alone take turned into a proper `voice` take.
+- The filter has not been tried through a change of speaker volume, headphones being
+  plugged in, or a jump in the room's delay (46 to 72 ms was seen). It starts again by
+  itself if its numbers go bad, and the blend falls back to the canceller when its
+  witnesses disagree, but that is untested on real sound.
+- **Other packages (read about, nothing installed):** no package with wheels for macOS on
+  Apple silicon exposes WebRTC's suppressor settings. `livekit` (Apache-2.0) passes only
+  the four switches to WebRTC. `pywebrtc-audio` 0.2.0 (Apache-2.0, arm64 wheels for
+  Python 3.10 to 3.14) wraps AEC3 at 48 kHz but builds its config with the defaults and
+  exposes only the delay, a noise level and gain control; it is the nearest to one that
+  could expose the settings, but that would mean building it. `pyaec` 1.0.1 (wraps a Rust
+  port of SpeexDSP's canceller, MIT, arm64 wheel) offers frame size and filter length,
+  no suppression setting. Others found have no macOS arm64 wheel for current Python,
+  only noise suppression, or offline adaptive filters (pyroomacoustics, adaptfilt,
+  padasip). Building WebRTC from source (see "Things to try") remains the way to its
+  suppressor settings.
+
 ## Decisions
 
 1. **The canceller is WebRTC's**, through the `livekit` Python package
@@ -685,7 +869,9 @@ becomes the default only if no clip gets clearly worse and it sounds better by e
 - **Voice lost reads high on made-up signals** (3.6 to 8.8 dB, and 2.5 dB with almost
   no echo). How much is the canceller and how much the method is not settled; real
   `voice` takes and listening will tell.
-- Nothing has been scored on real `echo` or `voice` takes yet: none exist.
+- Nothing has been scored on real `echo` or `voice` takes yet: none exist. A real voice
+  over real music was measured on 2026-12-07 outside `score.py`, with better measures:
+  see "The voice while music plays".
 
 ### Things to try, roughly in order
 
