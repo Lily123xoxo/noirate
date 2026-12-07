@@ -26,6 +26,13 @@ public struct ToolCommand: Equatable {
     public static let liveArguments = ["live"]
     public static let markArguments = ["mark", "Marked from the menu"]
 
+    /// Writes the chosen profile into the settings file. `--leave-running`: the tool is not
+    /// asked to stop by the command; the app restarts it itself (`Supervisor.restart`), so
+    /// the restart is one it expects rather than a crash.
+    public static func profileArguments(_ name: String) -> [String] {
+        ["profile", name, "--leave-running"]
+    }
+
     /// Inside a standalone app: paths relative to `Contents/`.
     public static let bundledPython = "Resources/python/bin/python3"
     public static let bundledPackages = "Resources/python-packages"
@@ -129,7 +136,8 @@ public struct ToolCommand: Equatable {
         }
     }
 
-    /// The local settings file, which alone can turn saving sound on (`LocalSettings`).
+    /// The local settings file, which alone can turn saving sound on, and which names the
+    /// profile the tool runs (`LocalSettings`).
     public var settingsFile: URL {
         dataFolder.appendingPathComponent("settings.json", isDirectory: false)
     }

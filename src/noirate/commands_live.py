@@ -1,5 +1,6 @@
-"""The commands that use the sound devices: devices, record, live and mark; and events,
-which lists what the live tool's watcher caught.
+"""The commands that use the sound devices: devices, record, live and mark; events,
+which lists what the live tool's watcher caught; and profile, which shows or changes the
+profile `live` runs.
 
 Each subcommand sets `run`, a function taking the parsed arguments and returning the
 exit code (see `cli`). Output is plain sentences; a failure prints one saying what to
@@ -9,12 +10,13 @@ do next and returns 1.
 import argparse
 import json
 import sys
+import textwrap
 from collections.abc import Callable
 from datetime import datetime
 from pathlib import Path
 
-from noirate import helper, live, settings, takes
-from noirate.config import DEFAULT_PATH, Config, ConfigError
+from noirate import helper, live, paths, profiles, settings, takes
+from noirate.config import Config, ConfigError
 from noirate.record import RecordError, labels_for, record
 
 # Failures that are reported as their sentence rather than a traceback.
@@ -24,6 +26,7 @@ EXPECTED = (
     RecordError,
     ConfigError,
     settings.SettingsError,
+    profiles.UnknownProfile,
     FileNotFoundError,
 )
 
@@ -95,11 +98,17 @@ def _record(args: argparse.Namespace) -> int:
 
 
 def _live(args: argparse.Namespace) -> int:
-    config_path = Path(args.config) if args.config else DEFAULT_PATH
-    config = Config.load(config_path)
-    print(f"Using {config_path.name} (digest {config.digest()}).", file=sys.stderr)
+    choice = profiles.choose(args.config, settings.load().profile)
+    config = Config.load(choice.path)
+    print(choice.line(config), file=sys.stderr)
     try:
-        live.run(config, play_to=args.play_to, record=args.record, dry_run=args.dry_run)
+        live.run(
+            config,
+            play_to=args.play_to,
+            record=args.record,
+            dry_run=args.dry_run,
+            profile=choice.profile.name if choice.profile is not None else None,
+        )
     except live.AlreadyRunning as error:
         print(str(error), file=sys.stderr)
         return ALREADY_RUNNING_EXIT
@@ -116,6 +125,63 @@ def _mark(args: argparse.Namespace) -> int:
         "It says where the take went in its own window."
     )
     return 0
+
+
+RESTARTED = (
+    "The live tool was running, so it was asked to stop. Noirate's menu bar app starts it "
+    "again within a couple of seconds, with the new profile. If you started it yourself in "
+    "Terminal, start it again there with `uv run noirate live`."
+)
+
+
+def _profile_overridden() -> str:
+    """A sentence when NOIRATE_CONFIG is set, which `live` uses over any profile; else ""."""
+    given = paths.given_config()
+    if given is None:
+        return ""
+    return (
+        f"{paths.CONFIG_VARIABLE} is set ({given}), so `live` runs that config, not the "
+        "profile. Unset it to use the profile."
+    )
+
+
+def _profile(args: argparse.Namespace) -> int:
+    current = settings.load().profile
+    if args.name is None:
+        print(f"The live tool runs the {current} profile ({profiles.get(current).title}).")
+        print("The profiles:")
+        for profile in profiles.PROFILES:
+            mark = " (current)" if profile.name == current else ""
+            text = f"{profile.name}{mark}: {profile.title}. {profile.about}"
+            print(textwrap.fill(text, 88, initial_indent="  ", subsequent_indent="    "))
+        print(
+            "Switch with `uv run noirate profile <name>`, or from Noirate's menu under "
+            '"Voice over music".'
+        )
+    else:
+        _switch(args.name, current, args.leave_running)
+    overridden = _profile_overridden()
+    if overridden:
+        print(overridden)
+    return 0
+
+
+def _switch(name: str, current: str, leave_running: bool) -> None:
+    """Writes the choice and, unless told not to, asks a running live tool to stop so that
+    it starts again with it."""
+
+    chosen = profiles.get(name)  # refuses an unknown name before anything is written
+    if chosen.name == current:
+        print(f"The {chosen.name} profile ({chosen.title}) is already the one in use.")
+        return
+    settings.save_profile(chosen.name)
+    print(f"Switched to the {chosen.name} profile ({chosen.title}), in {settings.PATH}.")
+    if leave_running:
+        print("The live tool, if it is running, keeps its old profile until it starts again.")
+    elif live.ask_to_stop() is not None:
+        print(RESTARTED)
+    else:
+        print("The live tool is not running. It uses this profile the next time it starts.")
 
 
 def _latest_session() -> Path | None:
@@ -229,7 +295,7 @@ def _positive(text: str) -> float:
 
 
 def register(subparsers: argparse._SubParsersAction) -> None:
-    """Adds devices, record, live, mark and events to the `noirate` command."""
+    """Adds devices, record, live, mark, events and profile to the `noirate` command."""
     devices = subparsers.add_parser(
         "devices", help="show the microphone, the speakers and where sound can be played"
     )
@@ -252,7 +318,9 @@ def register(subparsers: argparse._SubParsersAction) -> None:
         "live", help="clean the microphone live and play it to BlackHole for Discord"
     )
     run.add_argument(
-        "--config", help="pipeline settings (default: configs/default.json, or NOIRATE_CONFIG)"
+        "--config",
+        help="pipeline settings (default: NOIRATE_CONFIG, or the profile chosen with "
+        "`noirate profile`)",
     )
     run.add_argument("--play-to", help="device UID to play to (default: BlackHole)")
     run.add_argument(
@@ -280,3 +348,18 @@ def register(subparsers: argparse._SubParsersAction) -> None:
         "--session", metavar="FOLDER", help="a session folder (default: the most recent)"
     )
     events.set_defaults(run=_guarded(_events))
+
+    profile = subparsers.add_parser(
+        "profile",
+        help="show the profile the live tool runs and the others, or switch to another",
+    )
+    profile.add_argument(
+        "name", nargs="?", default=None, help=f"the profile to switch to: {profiles.listed()}"
+    )
+    profile.add_argument(
+        "--leave-running",
+        action="store_true",
+        help="only write the choice; do not ask a running live tool to stop (the menu bar "
+        "app restarts it itself)",
+    )
+    profile.set_defaults(run=_guarded(_profile))

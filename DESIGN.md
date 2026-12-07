@@ -313,7 +313,8 @@ ms more delay).
 
 **Not changed:** the default stays as it was, `protect_voice` is "off", and a config
 without it has the same digest as before. `configs/protect-voice-careful.json` and
-`configs/protect-voice-eager.json` are the default plus the setting. Recommendation for
+`configs/protect-voice-eager.json` are the default plus the setting (now links to the
+profiles of the same names in the package; see decision 17). Recommendation for
 listening first: "careful". It roughly halves the damage at tonight's levels (6.3 dB lost
 and 55% of moments cut, against 10.7 dB and 86%) for about 1 dB more music when nobody
 talks and a few dB more in the pauses between words. "Eager" sounds closest to the clean
@@ -332,7 +333,8 @@ a fresh start, so the first seconds are the canceller learning the room.
 **Still open:**
 
 - Listening: whether "careful" is better by ear, and whether the extra music in pauses
-  is heard. Then whether it becomes the default.
+  is heard. Then whether it becomes the default. The recorded comparisons did not settle
+  it, so both modes are now offered as profiles to try on real calls (decision 17).
 - The extra seconds on the two real clips: voice or false trigger.
 - "Careful" with noise suppression (the voice-safe copy then gets it too): not measured.
 - `score.py` still has the old measures. The ones above (the clean voice through the
@@ -410,6 +412,8 @@ a fresh start, so the first seconds are the canceller learning the room.
       folder; see "Packaging as a standalone app"), which git ignores, so a choice
       made on one Mac is never published. It holds settings that do not change the
       sound, kept apart from `Config` so they never enter a config's digest or a score.
+      It also names the profile `live` runs (decision 17): a choice between configs,
+      never part of one.
       A missing file means the defaults; an unknown key or a value of the wrong kind is
       an error saying what to fix, as in configs.
 
@@ -455,6 +459,36 @@ a fresh start, so the first seconds are the canceller learning the room.
     permissions again. Paying for Apple's developer programme would remove both, and
     would put the account holder's legal name in the signature; revisit if people use
     it. Details under "Packaging as a standalone app".
+
+17. **The two ways of protecting the voice are offered as profiles** (decided 2026-12-07),
+    so they can be judged on real calls: the recorded comparisons under "The voice while
+    music plays" could not settle which is better by ear.
+    - **What a profile is:** a named config shipped inside the package, with a short
+      title for menus and a sentence on what it is for (`noirate.profiles`). Three:
+      `standard` ("Standard"), which is `src/noirate/default.json` itself, so its digest
+      is the default's (3e7d7efd42); `protect-voice-careful` and `protect-voice-eager`
+      ("Protect voice (careful)", "Protect voice (eager)"), the default plus
+      `protect_voice`, in `src/noirate/profile-configs/`. They are package data, so a
+      clone and the standalone app have the same ones; `configs/` links to them for
+      `sweep` and `listen`, so there is one copy of each. A profile is only a choice
+      between configs: nothing about it enters a config or its digest.
+    - **Where the choice is stored:** `"profile"` in the local settings file
+      (`settings.json` in the data folder, decision 10), next to `save_clips`. Missing
+      file or key means `standard`, so a Mac that never chose one runs exactly what it
+      ran before. An unknown name is an error listing the real ones. `live --config`,
+      and `NOIRATE_CONFIG`, still win over it.
+    - **Switching:** `noirate profile` shows the one in use and what each is for;
+      `noirate profile <name>` writes the choice (keeping the file's other keys) and, if
+      `live` is running, sends it SIGTERM: it stops as for Ctrl-C, and the menu bar app
+      starts it again after its usual wait (2 s after a healthy run). The menu's "Voice
+      over music" submenu lists the three by title with a tick on the one the file
+      names; choosing one runs `noirate profile <name> --leave-running`, which only
+      writes the file, and then has the supervisor restart the tool itself
+      (`Supervisor.restart`): a stop it asked for, so not a crash, with no wait and no
+      growing of the wait after a crash.
+    - **What is recorded:** `live` names the profile in its first lines, and each
+      session's and each clip's `take.json` records `config_digest` and, when the
+      config came from a profile, `profile`.
 
 ## How the pieces fit
 
@@ -568,7 +602,9 @@ in the same shape, so anything recorded can be replayed.
 - `reference.wav`: speaker feed, stereo, 48 kHz, 16-bit.
 - `cleaned.wav`: what the pipeline produced at the time, if anything.
 - `take.json`: kind, when, a note, labelled time ranges, and the config and code
-  version that produced `cleaned.wav`.
+  version that produced `cleaned.wav`. Takes the live tool writes (sessions and
+  problem clips) also record the config's digest (`config_digest`) and, when it came
+  from a profile, the profile's name (`profile`).
 
 Kinds:
 
@@ -602,9 +638,12 @@ and stops the same `noirate live` that runs from Terminal, and keeps it running.
   or what went wrong); "Get BlackHole…", shown only while BlackHole is missing, which
   opens https://existential.audio/blackhole/ in the browser; "Save the last minute as a
   problem", which runs `mark`, shown only while `settings.json` in the data folder
-  turns saving sound on; the Discord switch; "Quit". The app reads that file when it
-  opens and each time the menu opens, and never writes it: a missing or unreadable
-  file, or one the tool would refuse, hides the item. No menu item turns saving sound on.
+  turns saving sound on; "Voice over music", the profiles (decision 17), with a tick on
+  the one that file names; the Discord switch; "Quit". The app reads that file when it
+  opens and each time the menu opens, and never writes it itself: choosing a profile
+  runs `noirate profile`, which does. A missing file means saving off and Standard
+  ticked; an unreadable file, or one the tool would refuse, hides the save item and
+  ticks no profile. No menu item turns saving sound on.
 - **What it runs:** `.venv/bin/noirate live` in the repo, whose path is written
   into the app when it is built; or, in the standalone app, the Python inside it (see
   "Packaging as a standalone app"). It does not call `uv` or the network at login.
@@ -702,7 +741,7 @@ runs in steps and stops at the first that fails, naming it.
   | --- | --- | --- |
   | `NOIRATE_DATA` | Sessions, the corpus, `settings.json`, `live.pid` and `live-marks` | `data/` in the repository |
   | `NOIRATE_IO` | The noirate-io program. Used as it is and never built; a missing one is an error naming the variable. | `audio-io/.build/release/noirate-io`, rebuilt when its sources are newer |
-  | `NOIRATE_CONFIG` | The config `live`, `replay` and `score` use without `--config` | `src/noirate/default.json`, which `configs/default.json` links to |
+  | `NOIRATE_CONFIG` | The config `live`, `replay` and `score` use without `--config`; for `live` it also wins over the chosen profile | `src/noirate/default.json`, which `configs/default.json` links to; for `live`, the chosen profile's config (decision 17) |
 
   `python -m noirate` is the same as the `noirate` command. `code_version` runs git
   only when there is a `.git` beside the package: on a Mac without Apple's developer
@@ -710,8 +749,9 @@ runs in steps and stops at the first that fails, naming it.
 - **Where a standalone copy keeps things:** `~/Library/Application Support/Noirate`
   holds what the repository's `data/` folder holds in development (session logs,
   `settings.json`, any clips, the pid file, `app.log`) and Python's compiled files.
-  Nothing is written inside the app: its signature covers every file in it. Its one
-  menu setting is in `~/Library/Preferences/local.noirate.app.plist`, as before.
+  Nothing is written inside the app: its signature covers every file in it. The
+  Discord switch is kept in `~/Library/Preferences/local.noirate.app.plist`, as before;
+  the chosen profile, in `settings.json` in the data folder.
 - **BlackHole stays a separate install.** It is a system audio driver. `live` exits 4
   when it finds none; the app then says so in its status line, shows "Get BlackHole…",
   which opens BlackHole's download page, and tries again every 30 s. It does not install

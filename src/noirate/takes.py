@@ -9,7 +9,11 @@ take.json holds, in this order: `kind`, `created` (ISO 8601 local time with offs
 commit that produced it, or null). The folder itself is not stored: it is wherever
 the file is. Unknown keys are an error, as in configs.
 
-Problem takes saved by the live tool add, after those: `source` ("auto" when the
+Takes written by the live tool (sessions and problem takes) add, right after `config`:
+`config_digest` (that config's digest) and, when the config came from a profile rather
+than `--config` or `NOIRATE_CONFIG`, `profile` (its name).
+
+Problem takes saved by the live tool also add, after those: `source` ("auto" when the
 watcher saved it around a detection, "marked" when the user asked with `mark`), `session`
 (the live session's folder name) and `events` (what was detected inside the take, each
 with `at_s`, its position in seconds from the take's start). These are written only
@@ -75,6 +79,8 @@ class Take:
     source: Source | None = None  # problem takes: saved by the watcher, or marked by the user
     session: str | None = None  # problem takes: the live session's folder name
     events: list[dict] = field(default_factory=list)  # detections inside, with "at_s"
+    config_digest: str | None = None  # live takes: the digest of `config`
+    profile: str | None = None  # live takes: the profile the config came from, if any
 
     def __post_init__(self) -> None:
         if self.kind not in get_args(Kind):
@@ -112,7 +118,7 @@ class Take:
         return samples
 
     def to_dict(self) -> dict[str, Any]:
-        """What goes in take.json. The problem-take keys only when set."""
+        """What goes in take.json. The live and problem-take keys only when set."""
         data = {
             "kind": self.kind,
             "created": self.created,
@@ -121,8 +127,12 @@ class Take:
                 {"start": float(x.start), "end": float(x.end), "what": x.what} for x in self.labels
             ],
             "config": self.config,
-            "code_version": self.code_version,
         }
+        if self.config_digest is not None:
+            data["config_digest"] = self.config_digest
+        if self.profile is not None:
+            data["profile"] = self.profile
+        data["code_version"] = self.code_version
         if self.source is not None:
             data["source"] = self.source
         if self.session is not None:
@@ -150,7 +160,7 @@ def load(folder: Path) -> Take:
         raise FileNotFoundError(f"{folder} has no {TAKE_FILE}, so it is not a take.")
     data = json.loads(path.read_text())
     allowed = {"kind", "created", "note", "labels", "config", "code_version"}
-    allowed |= {"source", "session", "events"}
+    allowed |= {"source", "session", "events", "config_digest", "profile"}
     unknown = sorted(set(data) - allowed)
     if unknown:
         raise ValueError(f"{path} has unknown keys: {', '.join(unknown)}.")
@@ -169,6 +179,8 @@ def load(folder: Path) -> Take:
             source=data.get("source"),
             session=data.get("session"),
             events=list(data.get("events", [])),
+            config_digest=data.get("config_digest"),
+            profile=data.get("profile"),
         )
     except (KeyError, TypeError, ValueError) as error:
         raise ValueError(f"{path} is not a valid take: {error}") from None

@@ -95,6 +95,30 @@ device to BlackHole 2ch. After that there is nothing more to do. More under
   hears nothing at all.
 - **Without the app** (from source): `uv run noirate live` in Terminal; Ctrl-C stops it.
 
+### Profiles
+
+While music plays, the canceller can cut bits of your voice, so it sounds rough and
+lossy, more so the louder the music. Turning the music down helps most. Two newer ways
+of protecting the voice are offered as profiles, so they can be tried on real calls:
+
+| Profile | What it is for |
+| --- | --- |
+| Standard (`standard`) | The canceller as it has always been, and the default. It removes the most music, but cuts the most voice while music plays. |
+| Protect voice (careful) (`protect-voice-careful`) | Keeps more of your voice while music plays: about half the damage when the music is loud. A little more music gets through between words and when nobody talks. The one to try first. |
+| Protect voice (eager) (`protect-voice-eager`) | Keeps your voice closest to how it sounds with no music, but lets music back through on loud passages, even when nobody is talking. |
+
+- **From the menu:** "Voice over music" lists them, with a tick on the one in use.
+  Choosing another switches to it and starts the tool again straight away; the call
+  hears nothing for the moment that takes.
+- **From the command line** (from source): `uv run noirate profile` shows the one in use and what
+  each is for; `uv run noirate profile protect-voice-careful` switches. If the tool is
+  running, it is asked to stop, and the menu bar app starts it again within a couple of
+  seconds with the new profile. If you started it yourself in Terminal, start it again
+  there.
+- **Where the choice is kept:** `"profile"` in `settings.json` in the data folder, next
+  to `save_clips`. No file, or no `profile` in it, means Standard. `live --config` (or
+  `NOIRATE_CONFIG`) still wins over the profile.
+
 ## What it keeps, and where
 
 Everything stays in one folder on the Mac, called the data folder below:
@@ -118,6 +142,8 @@ only sound that leaves the Mac is the cleaned microphone, through your call app.
   oldest are deleted.
 - **Takes you record yourself** with `record`, for testing changes, are saved whatever
   the setting: you ask for each one.
+- **Settings,** `settings.json` in the data folder, if you made one or chose a profile
+  (see [Profiles](#profiles)).
 - **A log,** `app.log` in the data folder, kept under 1 MB.
 - **Python's compiled files** (the app from the disk image only), in `python-cache` in
   the data folder, so later starts are quicker.
@@ -136,7 +162,7 @@ Delete the data folder, with the tool stopped, to remove all of it.
    `uv` and nothing else needs it, `brew uninstall uv`.
 4. Delete the data folder and any recordings in it: `~/Library/Application
    Support/Noirate` (in Finder, Go > Go to Folder), or, from source, the repository
-   folder, which holds `data/`. Its one menu setting is in
+   folder, which holds `data/`. Its Discord switch is kept in
    `~/Library/Preferences/local.noirate.app.plist`.
 
 ## How it works
@@ -154,7 +180,7 @@ tracked are in [DESIGN.md](DESIGN.md).
 | `scripts/install.sh` | Takes a Mac with only this repository to a working tool. |
 | `scripts/build-app.sh` | Builds and installs the menu bar app. |
 | `scripts/build-release.sh` | Builds the standalone app and the disk image into `dist/`. |
-| `configs/` | Pipeline settings. `default.json` is what the live tool runs (a link to the copy in `src/noirate/`, which the app carries). |
+| `configs/` | Pipeline settings. `default.json` is what the live tool runs unless a profile is chosen, and the two `protect-voice-*.json` are the other profiles: links to the copies in `src/noirate/`, which the app carries. |
 | `results/` | Scores over time. Numbers only. |
 | `data/` | Numbers, the log, `settings.json` if you made one, and any recordings. Ignored by git. |
 | `tests/` | Python tests. |
@@ -208,6 +234,8 @@ uv run noirate live                         # run it; set Discord's input to Bla
 uv run noirate live --dry-run               # capture, clean and log, but play nowhere
 uv run noirate mark "music leaked when the chorus hit"   # save the last minute (saving on)
 uv run noirate events                       # what the live tool caught, newest first
+uv run noirate profile                      # the profile in use, and the others
+uv run noirate profile protect-voice-careful # switch; a running tool starts again with it
 ```
 
 ## Starting by itself
@@ -227,8 +255,10 @@ scripts/build-app.sh       # builds, signs and installs ~/Applications/Noirate.a
 - **The menu:** one line saying what it is doing; "Get BlackHole…" (shown only while
   BlackHole 2ch is missing; it opens BlackHole's download page); "Save the last minute
   as a problem" (runs `mark`; shown only when `settings.json` in the data folder turns
-  saving sound on); "Only while Discord is open" (on by default; off runs it all the
-  time); "Quit", which stops the tool cleanly.
+  saving sound on); "Voice over music", the [profiles](#profiles), with a tick on the
+  one in use (choosing another runs `noirate profile` and starts the tool again at
+  once); "Only while Discord is open" (on by default; off runs it all the time);
+  "Quit", which stops the tool cleanly.
 - **Its log:** `app.log` in the data folder, kept under 1 MB.
 - **Switching it off:** System Settings > General > Login Items, switch off Noirate.
 - **Removing it:** see [Remove it](#remove-it).

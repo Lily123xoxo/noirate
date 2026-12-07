@@ -3,13 +3,16 @@ a sentence. noirate-io and the live loop are replaced; nothing touches a device.
 
 import argparse
 import json
+import os
+import signal
 from pathlib import Path
 
 import pytest
 from fakes import FakeStream
 from test_record import blocks
 
-from noirate import commands_live, helper, live, takes
+from noirate import commands_live, helper, live, paths, takes
+from noirate.config import Config
 
 
 @pytest.fixture(autouse=True)
@@ -92,7 +95,12 @@ def test_live_passes_its_options_on(monkeypatch) -> None:
     calls = []
     monkeypatch.setattr(live, "run", lambda config, **kwargs: calls.append((config, kwargs)))
     assert run("live", "--dry-run", "--record") == 0
-    assert calls[0][1] == {"play_to": None, "record": True, "dry_run": True}
+    assert calls[0][1] == {
+        "play_to": None,
+        "record": True,
+        "dry_run": True,
+        "profile": "standard",
+    }
 
 
 def test_live_with_a_device_and_a_dry_run_exits_1(capsys) -> None:
@@ -216,3 +224,186 @@ def test_events_lists_newest_first_with_their_clips(elsewhere: Path, capsys) -> 
 def test_events_of_a_missing_session_exits_1(elsewhere: Path, capsys) -> None:
     assert run("events", "--session", str(elsewhere / "nope")) == 1
     assert "There is no session folder" in capsys.readouterr().err
+
+
+# --------------------------------------------------------------------------------- profile
+
+
+@pytest.fixture
+def no_config_variable(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv(paths.CONFIG_VARIABLE, raising=False)
+
+
+@pytest.fixture
+def signals(monkeypatch: pytest.MonkeyPatch) -> list:
+    """What would have been sent with os.kill. Nothing is sent to any process."""
+    sent: list = []
+    monkeypatch.setattr(os, "kill", lambda pid, number: sent.append((pid, number)))
+    return sent
+
+
+def live_calls(monkeypatch) -> list:
+    calls: list = []
+    monkeypatch.setattr(live, "run", lambda config, **kwargs: calls.append((config, kwargs)))
+    return calls
+
+
+def test_live_with_no_settings_file_runs_the_standard_profile(
+    monkeypatch, capsys, settings_file: Path, no_config_variable
+) -> None:
+    calls = live_calls(monkeypatch)
+    assert run("live", "--dry-run") == 0
+    config, kwargs = calls[0]
+    assert config == Config() and config.digest() == "3e7d7efd42"
+    assert kwargs["profile"] == "standard"
+    err = capsys.readouterr().err
+    assert "Profile: Standard (standard), config default.json, digest 3e7d7efd42." in err
+    assert not settings_file.exists()
+
+
+def test_live_runs_the_chosen_profile(
+    monkeypatch, capsys, settings_file: Path, no_config_variable
+) -> None:
+    settings_file.write_text(json.dumps({"profile": "protect-voice-careful"}))
+    calls = live_calls(monkeypatch)
+    assert run("live", "--dry-run") == 0
+    config, kwargs = calls[0]
+    assert config == Config(protect_voice="careful")
+    assert kwargs["profile"] == "protect-voice-careful"
+    assert "Profile: Protect voice (careful) (protect-voice-careful)" in capsys.readouterr().err
+
+
+def test_live_config_wins_over_the_profile(
+    monkeypatch, capsys, settings_file: Path, tmp_path: Path, no_config_variable
+) -> None:
+    settings_file.write_text(json.dumps({"profile": "protect-voice-eager"}))
+    mine = tmp_path / "mine.json"
+    mine.write_text(json.dumps({"noise_suppression": True}))
+    calls = live_calls(monkeypatch)
+    assert run("live", "--dry-run", "--config", str(mine)) == 0
+    config, kwargs = calls[0]
+    assert config == Config(noise_suppression=True) and kwargs["profile"] is None
+    err = capsys.readouterr().err
+    assert "Using mine.json" in err and "(protect-voice-eager) is not used" in err
+
+
+def test_live_config_variable_wins_over_the_profile(
+    monkeypatch, settings_file: Path, tmp_path: Path
+) -> None:
+    settings_file.write_text(json.dumps({"profile": "protect-voice-eager"}))
+    mine = tmp_path / "mine.json"
+    mine.write_text(json.dumps({"output_gain_db": -3}))
+    monkeypatch.setenv(paths.CONFIG_VARIABLE, str(mine))
+    calls = live_calls(monkeypatch)
+    assert run("live", "--dry-run") == 0
+    assert calls[0][0] == Config(output_gain_db=-3) and calls[0][1]["profile"] is None
+
+
+def test_live_with_an_unknown_profile_exits_1(
+    monkeypatch, capsys, settings_file: Path, no_config_variable
+) -> None:
+    settings_file.write_text(json.dumps({"profile": "loud"}))
+    calls = live_calls(monkeypatch)
+    assert run("live", "--dry-run") == 1
+    assert calls == []
+    assert "The profiles are: standard, protect-voice-careful and" in capsys.readouterr().err
+
+
+def test_profile_lists_them_and_the_current_one(
+    capsys, settings_file: Path, no_config_variable
+) -> None:
+    assert run("profile") == 0
+    out = capsys.readouterr().out
+    assert out.startswith("The live tool runs the standard profile (Standard).\n")
+    assert "  standard (current): Standard. " in out
+    assert "  protect-voice-careful: Protect voice (careful). " in out
+    assert "  protect-voice-eager: Protect voice (eager). " in out
+    assert "noirate profile <name>" in out and "Voice over music" in out
+    assert not settings_file.exists()  # listing writes nothing
+
+
+def test_profile_shows_the_chosen_one(capsys, settings_file: Path, no_config_variable) -> None:
+    settings_file.write_text(json.dumps({"profile": "protect-voice-eager"}))
+    assert run("profile") == 0
+    out = capsys.readouterr().out
+    assert "runs the protect-voice-eager profile (Protect voice (eager))." in out
+    assert "  protect-voice-eager (current): " in out
+
+
+def test_profile_says_when_the_config_variable_overrides_it(
+    capsys, monkeypatch, settings_file: Path
+) -> None:
+    monkeypatch.setenv(paths.CONFIG_VARIABLE, "/somewhere/mine.json")
+    assert run("profile") == 0
+    assert "NOIRATE_CONFIG is set (/somewhere/mine.json)" in capsys.readouterr().out
+
+
+def test_switching_with_nothing_running(capsys, settings_file: Path, signals: list) -> None:
+    assert run("profile", "protect-voice-careful") == 0
+    assert json.loads(settings_file.read_text()) == {"profile": "protect-voice-careful"}
+    out = capsys.readouterr().out
+    assert "Switched to the protect-voice-careful profile (Protect voice (careful))" in out
+    assert "not running. It uses this profile the next time it starts." in out
+    assert signals == []
+
+
+def test_switching_keeps_save_clips(settings_file: Path, clips_on, signals: list) -> None:
+    assert run("profile", "protect-voice-eager") == 0
+    assert json.loads(settings_file.read_text()) == {
+        "save_clips": True,
+        "profile": "protect-voice-eager",
+    }
+
+
+def test_switching_asks_a_running_tool_to_stop(capsys, settings_file: Path, signals: list) -> None:
+    """This test holds the pid file, standing in for a running live tool; os.kill is a
+    fake, so no signal is sent to anything."""
+    with live.pid_file():
+        assert run("profile", "protect-voice-careful") == 0
+    assert signals == [(os.getpid(), signal.SIGTERM)]
+    out = capsys.readouterr().out
+    assert commands_live.RESTARTED in out
+    assert "within a couple of seconds" in out and "start it again there" in out
+
+
+def test_switching_with_leave_running_sends_nothing(
+    capsys, settings_file: Path, signals: list
+) -> None:
+    """What the menu bar app runs: it restarts the tool itself."""
+    with live.pid_file():
+        assert run("profile", "protect-voice-eager", "--leave-running") == 0
+    assert signals == []
+    assert json.loads(settings_file.read_text()) == {"profile": "protect-voice-eager"}
+    assert "keeps its old profile until it starts again" in capsys.readouterr().out
+
+
+def test_switching_to_the_current_one_changes_nothing(
+    capsys, settings_file: Path, signals: list
+) -> None:
+    with live.pid_file():
+        assert run("profile", "standard") == 0
+    assert signals == [] and not settings_file.exists()
+    assert "already the one in use" in capsys.readouterr().out
+
+
+def test_switching_to_an_unknown_profile_exits_1(
+    capsys, settings_file: Path, signals: list
+) -> None:
+    with live.pid_file():
+        assert run("profile", "loud") == 1
+    assert signals == [] and not settings_file.exists()
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert captured.err == (
+        "There is no profile called 'loud'. The profiles are: standard, "
+        "protect-voice-careful and protect-voice-eager.\n"
+    )
+
+
+def test_switching_with_a_broken_settings_file_exits_1(
+    capsys, settings_file: Path, signals: list
+) -> None:
+    settings_file.write_text("{")
+    assert run("profile", "protect-voice-careful") == 1
+    assert settings_file.read_text() == "{" and signals == []
+    assert "is not valid JSON" in capsys.readouterr().err

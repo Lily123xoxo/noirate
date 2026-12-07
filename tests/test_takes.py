@@ -149,6 +149,24 @@ def test_problem_take_keys_round_trip(tmp_path: Path) -> None:
     assert list(data)[-3:] == ["source", "session", "events"]
 
 
+def test_live_take_keys_round_trip(tmp_path: Path) -> None:
+    """The live tool records the config's digest and the profile it came from, right
+    after the config; takes without them look as they always did (see the round trip
+    above)."""
+    take = Take(
+        folder=tmp_path / "session",
+        kind="session",
+        created="2026-12-07T22:30:00+00:00",
+        config=Config(protect_voice="careful").to_dict(),
+        config_digest=Config(protect_voice="careful").digest(),
+        profile="protect-voice-careful",
+    )
+    take.save()
+    assert takes.load(take.folder) == take
+    data = json.loads((take.folder / "take.json").read_text())
+    assert list(data)[4:8] == ["config", "config_digest", "profile", "code_version"]
+
+
 def test_an_older_problem_take_still_loads(tmp_path: Path) -> None:
     folder = tmp_path / "old"
     folder.mkdir()

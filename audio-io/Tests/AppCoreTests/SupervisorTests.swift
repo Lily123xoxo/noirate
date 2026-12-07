@@ -321,6 +321,103 @@ final class SupervisorTests: XCTestCase {
         XCTAssertEqual(Status.failed("Run `uv sync`.").text, "Run `uv sync`.")
     }
 
+    // MARK: - Restarting for a change (a new profile)
+
+    func testRestartStopsAndStartsAgainAtOnce() {
+        running()
+        supervisor.restart()
+        XCTAssertEqual(tool.stops, 1)
+        XCTAssertEqual(supervisor.status, .restartingNow)
+        supervisor.toolExited(code: 0)  // SIGINT, handled: a clean stop
+        XCTAssertEqual(tool.starts, 2, "started again straight away")
+        XCTAssertEqual(supervisor.status, .running)
+        XCTAssertNil(clock.nextIn, "no wait was scheduled")
+        XCTAssertFalse(statuses.contains { if case .restarting = $0 { return true }; return false })
+    }
+
+    func testARestartIsNotACrashAndDoesNotGrowTheWait() {
+        running()
+        for _ in 0..<3 {  // several switches in a row
+            supervisor.restart()
+            supervisor.toolExited(code: 130)
+        }
+        XCTAssertEqual(tool.starts, 4)
+        supervisor.toolExited(code: 1)  // now a real crash, at once
+        XCTAssertEqual(supervisor.status, .restarting(inSeconds: 2), "the first wait, not a longer one")
+    }
+
+    func testRestartWhileWaitingAfterACrashStartsNow() {
+        running()
+        supervisor.toolExited(code: 1)
+        XCTAssertEqual(supervisor.status, .restarting(inSeconds: 2))
+        supervisor.restart()
+        XCTAssertEqual(tool.starts, 2)
+        XCTAssertEqual(supervisor.status, .running)
+        clock.advance(by: 60)
+        XCTAssertEqual(tool.starts, 2, "the wait it replaced was called off")
+    }
+
+    func testRestartWhileBlackHoleIsMissingStartsNow() {
+        running()
+        supervisor.toolExited(code: Supervisor.blackHoleMissingExitCode)
+        supervisor.restart()
+        XCTAssertEqual(tool.starts, 2)
+        XCTAssertEqual(supervisor.status, .running)
+    }
+
+    func testRestartDoesNothingWhileItShouldNotRun() {
+        supervisor.discordChanged(isOpen: false)
+        supervisor.restart()
+        XCTAssertEqual(tool.starts, 0)
+        XCTAssertEqual(tool.stops, 0)
+        XCTAssertEqual(supervisor.status, .idle)
+    }
+
+    func testRestartWhileStoppingForDiscordDoesNothing() {
+        running()
+        supervisor.discordChanged(isOpen: false)
+        supervisor.restart()
+        XCTAssertEqual(tool.stops, 1)
+        supervisor.toolExited(code: 0)
+        XCTAssertEqual(tool.starts, 1)
+        XCTAssertEqual(supervisor.status, .idle)
+    }
+
+    func testDiscordQuittingDuringARestartLeavesItStopped() {
+        running()
+        supervisor.restart()
+        supervisor.discordChanged(isOpen: false)
+        XCTAssertEqual(tool.stops, 1, "asked once")
+        XCTAssertEqual(supervisor.status, .stopping)
+        supervisor.toolExited(code: 0)
+        XCTAssertEqual(tool.starts, 1)
+        XCTAssertEqual(supervisor.status, .idle)
+    }
+
+    func testRestartAfterQuitDoesNothing() {
+        running()
+        supervisor.quit()
+        supervisor.restart()
+        supervisor.toolExited(code: 0)
+        XCTAssertEqual(tool.starts, 1)
+        XCTAssertEqual(tool.stops, 1)
+    }
+
+    func testRestartIsLogged() {
+        var lines: [String] = []
+        running()
+        supervisor.onLog = { lines.append($0) }
+        supervisor.restart()
+        supervisor.toolExited(code: 0)
+        XCTAssertEqual(
+            lines,
+            [
+                "Starting noirate live again to pick up a change.",
+                "noirate live stopped (exit code 0).", "Started noirate live.",
+            ])
+        XCTAssertEqual(Status.restartingNow.text, "Starting it again with the new setting.")
+    }
+
     func testTheLogIsNamedWhereItIs() {
         XCTAssertTrue(Status.restarting(inSeconds: 2).text.hasSuffix("(details in data/app.log)."))
         let standalone = Status.restarting(inSeconds: 2).text(log: "~/Library/Noirate/app.log")

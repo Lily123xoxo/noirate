@@ -8,7 +8,8 @@ no repository, so it sets these environment variables instead:
 - `NOIRATE_DATA`: the folder that takes the place of `data/`: sessions, the corpus,
   `settings.json`, the pid file and the notes `mark` leaves.
 - `NOIRATE_IO`: the noirate-io program to run. Used as it is; nothing is built.
-- `NOIRATE_CONFIG`: the config `live`, `replay` and `score` use when none is given.
+- `NOIRATE_CONFIG`: the config `live`, `replay` and `score` use when none is given
+  (for `live`, it also wins over the profile chosen in `settings.json`).
 
 Unset or empty means the default, so a clone behaves exactly as it does without them.
 They are read once, when the tool starts, except `NOIRATE_IO`, which is read each time
@@ -45,7 +46,12 @@ def data_folder(environ: Mapping[str, str] | None = None) -> Path:
 
 def default_config(environ: Mapping[str, str] | None = None) -> Path:
     """`NOIRATE_CONFIG`, or the default config shipped in the package."""
-    return _given(CONFIG_VARIABLE, environ) or PACKAGED_CONFIG
+    return given_config(environ) or PACKAGED_CONFIG
+
+
+def given_config(environ: Mapping[str, str] | None = None) -> Path | None:
+    """`NOIRATE_CONFIG` if it is set, else None. `live` uses it over the chosen profile."""
+    return _given(CONFIG_VARIABLE, environ)
 
 
 def noirate_io(environ: Mapping[str, str] | None = None) -> Path | None:

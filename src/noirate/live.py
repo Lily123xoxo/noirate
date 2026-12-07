@@ -24,7 +24,8 @@ buffer a second at a time between blocks rather than all at once.
 How `mark` finds the live process: `run` holds an exclusive lock on `PID_FILE` for as
 long as it runs, with its process id inside. The lock goes away with the process, so a
 file left by a crash is recognised as stale (its lock is free) and replaced. `mark`
-writes its note as a file in the folder next to it, then sends SIGUSR1.
+writes its note as a file in the folder next to it, then sends SIGUSR1. `ask_to_stop`
+(used by `noirate profile`) finds it the same way and sends SIGTERM.
 """
 
 import fcntl
@@ -314,6 +315,7 @@ class Session:
     config: Config
     code_version: str | None
     play: bool  # False for a dry run: capture and process, play nowhere
+    profile: str | None = None  # the profile `config` came from; None: a config was given
     record: bool = False
     # Whether sound may be kept: clips, marks, the rolling buffer. Not given: what the
     # settings file says, so nothing keeps sound unless that file turns it on.
@@ -514,6 +516,8 @@ def _save_problem(snapshot: Snapshot, session: Session, events: list[dict]) -> P
         created=snapshot.created,
         note=snapshot.note,
         config=session.config.to_dict(),
+        config_digest=session.config.digest(),
+        profile=session.profile,
         code_version=session.code_version,
         source=snapshot.source,
         session=session.folder.name,
@@ -798,6 +802,8 @@ def _write_session_take(session: Session) -> None:
         created=session.created,
         note=f"Live session, {how}; {kept}.",
         config=session.config.to_dict(),
+        config_digest=session.config.digest(),
+        profile=session.profile,
         code_version=session.code_version,
     ).save()
 
@@ -836,13 +842,14 @@ def pid_file(path: Path | None = None) -> Iterator[Path]:
             path.unlink(missing_ok=True)
 
 
-def _running_pid(path: Path) -> int:
-    """The pid of the live process holding `path`, or a `LiveError` if none does. A stale
-    file, from a run that crashed, is removed on the way."""
-    not_running = (
-        "noirate live is not running, so there is nothing to mark. Start it with "
-        "`uv run noirate live`."
-    )
+class _JustStarting(Exception):
+    """The pid file is locked but its process id is not written yet."""
+
+
+def _holder(path: Path) -> int | None:
+    """The pid of the live process holding `path`, or None if none does. A stale file,
+    from a run that crashed, is removed on the way. `_JustStarting` if the lock is held
+    and the pid is not written yet."""
     try:
         with open(path) as handle:
             try:
@@ -850,14 +857,57 @@ def _running_pid(path: Path) -> int:
             except BlockingIOError:
                 text = handle.read().strip()
                 if not text.isdigit():
-                    raise LiveError(
-                        "noirate live is just starting. Try mark again in a moment."
-                    ) from None
+                    raise _JustStarting from None
                 return int(text)
             path.unlink(missing_ok=True)  # nobody holds it: left by a crash
     except FileNotFoundError:
-        raise LiveError(not_running) from None
-    raise LiveError(not_running)
+        return None
+    return None
+
+
+def _running_pid(path: Path) -> int:
+    """The pid of the live process holding `path`, or a `LiveError` if none does."""
+    try:
+        pid = _holder(path)
+    except _JustStarting:
+        raise LiveError("noirate live is just starting. Try mark again in a moment.") from None
+    if pid is None:
+        raise LiveError(
+            "noirate live is not running, so there is nothing to mark. Start it with "
+            "`uv run noirate live`."
+        )
+    return pid
+
+
+def ask_to_stop(
+    send: Callable[[int, int], None] | None = None,
+    sleep: Callable[[float], None] = time.sleep,
+) -> int | None:
+    """Asks the running live tool to stop, with SIGTERM, which it treats like Ctrl-C: it
+    finishes its session and exits 0. Returns its pid, or None if none is running. Used
+    when a change needs a fresh start (`noirate profile`); Noirate.app then starts it
+    again. `send` stands in for `os.kill` in tests.
+
+    A tool that has the lock but has not written its pid yet is waited for, up to 1 s:
+    it has already read its config by then, so it does need the restart.
+    """
+    for _ in range(20):
+        try:
+            pid = _holder(PID_FILE)
+        except _JustStarting:
+            sleep(0.05)
+            continue
+        if pid is None:
+            return None
+        try:
+            (send or os.kill)(pid, signal.SIGTERM)
+        except ProcessLookupError:
+            return None  # it stopped just now
+        return pid
+    raise LiveError(
+        "noirate live is just starting and could not be asked to stop. Stop it and start "
+        "it again, or quit Noirate and open it again."
+    )
 
 
 def mark(note: str) -> None:
@@ -1039,6 +1089,7 @@ def run(
     sessions: Path | None = None,
     sleep: Callable[[float], None] = time.sleep,
     clock: Callable[[], float] = time.monotonic,
+    profile: str | None = None,
 ) -> Summary | None:
     """Runs until interrupted. Writes a line of levels per second to the session's
     metrics.jsonl and what the watcher catches to events.jsonl. Reads the settings file
@@ -1056,8 +1107,10 @@ def run(
     the session ends as if stopped; then it waits, trying every RETRY_SECONDS, and starts
     a new session with a fresh `Pipeline` once sound comes again, since the canceller's
     state is stale after a gap. The pid file is held throughout, so Noirate.app never
-    sees a failure. `sleep` and `clock` are for tests. Returns the last session's
-    summary, or None if it was stopped before a session started.
+    sees a failure. `profile` is the name of the profile `config` came from, recorded in
+    each take.json (None when a config was given). `sleep` and `clock` are for tests.
+    Returns the last session's summary, or None if it was stopped before a session
+    started.
     """
     if dry_run and play_to is not None:
         raise LiveError("Give a device to play to, or ask for a dry run, not both.")
@@ -1108,6 +1161,7 @@ def run(
                         record=record,
                         save_clips=save_clips,
                         played_to=name,
+                        profile=profile,
                     )
                     if dry_run:
                         _say("Dry run: capturing and cleaning, playing nowhere.")

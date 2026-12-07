@@ -129,6 +129,13 @@ final class ToolCommandTests: XCTestCase {
         }
     }
 
+    func testProfileWritesTheChoiceAndLeavesTheRestartToTheApp() throws {
+        let arguments = ToolCommand.profileArguments("protect-voice-careful")
+        XCTAssertEqual(arguments, ["profile", "protect-voice-careful", "--leave-running"])
+        XCTAssertEqual(try command("/src/noirate").get().arguments(arguments), arguments)
+        XCTAssertEqual(try standalone().arguments(arguments), ["-m", "noirate"] + arguments)
+    }
+
     func testMarkRunsWithItsNote() {
         XCTAssertEqual(ToolCommand.markArguments, ["mark", "Marked from the menu"])
         XCTAssertEqual(ToolCommand.liveArguments, ["live"])

@@ -2,6 +2,7 @@
 when the pipeline fails, the rolling buffer saved by `mark`, recording, the pid file,
 and `run` wired up with its signals. Every file goes to a temporary folder."""
 
+import fcntl
 import json
 import os
 import signal
@@ -154,7 +155,21 @@ def test_session_take_records_config_and_version(tmp_path: Path) -> None:
     take = takes.load(session.folder)
     assert take.kind == "session"
     assert take.config == config.to_dict() and take.code_version == "abc1234"
+    assert take.config_digest == config.digest()
+    assert take.profile is None  # a config given, not a profile
     assert "BlackHole 2ch" in take.note and "numbers only" in take.note
+
+
+def test_session_take_records_the_profile(tmp_path: Path) -> None:
+    session = make_session(tmp_path, profile="protect-voice-careful")
+    serve(FakeStream(numbered(5)), FakePipeline(), session, clock=FakeClock())
+    data = json.loads((session.folder / takes.TAKE_FILE).read_text())
+    assert data["profile"] == "protect-voice-careful"
+    assert data["config_digest"] == Config().digest()
+    # Next to the config, before the code version.
+    keys = list(data)
+    assert keys.index("config") + 1 == keys.index("config_digest")
+    assert keys.index("profile") + 1 == keys.index("code_version")
 
 
 def test_stop_ends_the_loop_after_the_current_block(tmp_path: Path) -> None:
@@ -227,7 +242,7 @@ def test_snapshot_keeps_up_with_writes_at_the_smallest_chunk() -> None:
 
 
 def test_mark_saves_the_rolling_buffer_as_a_problem_take(tmp_path: Path, clips_on) -> None:
-    session = make_session(tmp_path, rolling_seconds=1.0)
+    session = make_session(tmp_path, rolling_seconds=1.0, profile="protect-voice-eager")
     controls = Controls()
     marks = tmp_path / "marks"
     marks.mkdir()
@@ -245,6 +260,7 @@ def test_mark_saves_the_rolling_buffer_as_a_problem_take(tmp_path: Path, clips_o
     assert take.folder.parent == tmp_path / "corpus"
     assert take.kind == "problem" and take.note == "music leaked"
     assert take.config == Config().to_dict() and take.code_version == "abc1234"
+    assert take.config_digest == Config().digest() and take.profile == "protect-voice-eager"
     # The last second before the mark: blocks 151 to 250 (the mark is seen after 250).
     expected = np.concatenate([numbered_block(j)[0] for j in range(151, 251)])
     np.testing.assert_array_equal(take.mic(), expected)
@@ -332,6 +348,41 @@ def test_mark_with_a_stale_pid_file(elsewhere: Path, clips_on) -> None:
     with pytest.raises(live.LiveError, match="not running"):
         live.mark("x")
     assert not path.exists()
+
+
+def test_ask_to_stop_when_nothing_runs(elsewhere: Path) -> None:
+    sent = []
+    assert live.ask_to_stop(send=lambda *a: sent.append(a)) is None
+    (elsewhere / "live.pid").write_text("99999\n")  # left by a crash: nobody holds it
+    assert live.ask_to_stop(send=lambda *a: sent.append(a)) is None
+    assert sent == [] and not (elsewhere / "live.pid").exists()
+
+
+def test_ask_to_stop_sends_sigterm_to_the_holder(elsewhere: Path) -> None:
+    """The pid file is held by this process, standing in for a running tool; the signal
+    goes to a fake, never to a process."""
+    sent = []
+    with live.pid_file():
+        assert live.ask_to_stop(send=lambda *a: sent.append(a)) == os.getpid()
+    assert sent == [(os.getpid(), signal.SIGTERM)]
+
+
+def test_ask_to_stop_when_it_stopped_just_now(elsewhere: Path) -> None:
+    def gone(pid: int, number: int) -> None:
+        raise ProcessLookupError
+
+    with live.pid_file():
+        assert live.ask_to_stop(send=gone) is None
+
+
+def test_ask_to_stop_waits_for_a_tool_that_is_just_starting(elsewhere: Path) -> None:
+    """Locked but no pid written yet: it waits, then gives up with a sentence."""
+    sent, slept = [], []
+    with open(elsewhere / "live.pid", "a+") as handle:
+        fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        with pytest.raises(live.LiveError, match="just starting"):
+            live.ask_to_stop(send=lambda *a: sent.append(a), sleep=slept.append)
+    assert sent == [] and len(slept) == 20 and sum(slept) == pytest.approx(1.0)
 
 
 def test_mark_leaves_the_note_and_signals(elsewhere: Path, clips_on) -> None:

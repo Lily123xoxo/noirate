@@ -1,5 +1,5 @@
 """The `noirate` command. Subcommands: devices, record, replay, score, sweep,
-listen, live, mark, events. Each prints plain sentences and exits non-zero on failure.
+listen, live, mark, events, profile. Each prints plain sentences and exits non-zero on failure.
 
 The offline ones (replay, score, sweep, listen) are in `commands_offline`, the ones that
 use the sound devices in `commands_live`. Each module adds its own subcommands, and

@@ -185,15 +185,19 @@ bundled_python -c '
 from importlib.metadata import version
 import numpy as np
 from livekit import rtc
+from noirate import profiles
 from noirate.config import DEFAULT_PATH, Config
 from noirate.pipeline import Pipeline
 assert DEFAULT_PATH.is_file(), DEFAULT_PATH
+for profile in profiles.PROFILES:  # every profile travels in the wheel and loads
+    profile.load()
 cleaned = Pipeline(Config.load(DEFAULT_PATH)).process(
     np.zeros(480, np.float32), np.zeros((480, 2), np.float32))
 assert cleaned.shape == (480,), cleaned.shape
 print(*(f"{name} {version(name)}" for name in ("noirate", "numpy", "livekit")), "import and run.")
 ' || fail "The bundled Python could not import the packages or run one block."
 bundled_python -m noirate --help >/dev/null || fail "python3 -m noirate --help failed."
+bundled_python -m noirate profile >/dev/null || fail "python3 -m noirate profile failed."
 
 # ---------------------------------------------------------------------------- licences
 
@@ -384,7 +388,7 @@ TO REMOVE IT
 4. Delete the folder ~/Library/Application Support/Noirate (in Finder: Go > Go to
    Folder, then paste that path).
 5. If you like, remove Noirate under System Settings > Privacy & Security, delete
-   its one menu setting, ~/Library/Preferences/local.noirate.app.plist, and remove
+   its Discord switch setting, ~/Library/Preferences/local.noirate.app.plist, and remove
    BlackHole with its own uninstaller (or brew uninstall --cask blackhole-2ch),
    then restart.
 
