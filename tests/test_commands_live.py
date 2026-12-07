@@ -111,6 +111,21 @@ def test_live_when_another_copy_runs_exits_3(capsys) -> None:
     assert "noirate live is already running" in capsys.readouterr().err
 
 
+def test_live_without_blackhole_exits_4(monkeypatch, capsys) -> None:
+    """Its own code, so Noirate.app can say BlackHole is missing and offer to get it."""
+    monkeypatch.setattr(helper, "devices", lambda: {**DEVICES, "play_to": []})
+    assert run("live") == commands_live.BLACKHOLE_MISSING_EXIT == 4
+    err = capsys.readouterr().err
+    assert "BlackHole is not installed" in err
+
+
+def test_live_with_blackhole_does_not_exit_4(monkeypatch) -> None:
+    monkeypatch.setattr(helper, "devices", lambda: DEVICES)
+    played_to = []
+    monkeypatch.setattr(live, "run", lambda config, **kwargs: played_to.append(kwargs))
+    assert run("live") == 0
+
+
 def test_mark_with_nothing_running_exits_1(capsys, clips_on) -> None:
     assert run("mark", "it crackled") == 1
     assert "not running" in capsys.readouterr().err

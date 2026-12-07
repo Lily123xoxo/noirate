@@ -197,6 +197,46 @@ final class SupervisorTests: XCTestCase {
         XCTAssertEqual(supervisor.status, .running, "the other copy went away")
     }
 
+    // MARK: - BlackHole missing
+
+    func testBlackHoleMissingIsCheckedEvery30SecondsWithoutTheWaitGrowing() {
+        running()
+        for run in 1...5 {
+            supervisor.toolExited(code: Supervisor.blackHoleMissingExitCode)
+            XCTAssertEqual(supervisor.status, .blackHoleMissing(retryInSeconds: 30))
+            XCTAssertEqual(clock.nextIn, 30)
+            clock.advance(by: 29.5)
+            XCTAssertEqual(tool.starts, run, "not before 30 s")
+            clock.advance(by: 0.5)
+            XCTAssertEqual(tool.starts, run + 1, "at 30 s")
+        }
+        XCTAssertEqual(supervisor.status, .running, "BlackHole was installed")
+    }
+
+    func testBlackHoleMissingDoesNotLengthenTheNextRestart() {
+        running()
+        supervisor.toolExited(code: 4)
+        clock.advance(by: 30)
+        supervisor.toolExited(code: 1)
+        XCTAssertEqual(supervisor.status, .restarting(inSeconds: 2))
+    }
+
+    func testBlackHoleMissingSaysWhatToDo() {
+        let text = Status.blackHoleMissing(retryInSeconds: 30).text
+        XCTAssertTrue(text.hasPrefix("BlackHole 2ch is not installed"))
+        XCTAssertTrue(text.contains("restart the Mac"))
+        XCTAssertTrue(text.contains("every 30 s"))
+    }
+
+    func testDiscordQuittingCallsOffTheBlackHoleCheck() {
+        running()
+        supervisor.toolExited(code: 4)
+        supervisor.discordChanged(isOpen: false)
+        XCTAssertEqual(supervisor.status, .idle)
+        clock.advance(by: 120)
+        XCTAssertEqual(tool.starts, 1)
+    }
+
     // MARK: - The switch
 
     func testWithTheSwitchOffItRunsWhetherDiscordIsOpenOrNot() {
@@ -279,5 +319,11 @@ final class SupervisorTests: XCTestCase {
         XCTAssertTrue(Status.restarting(inSeconds: 4).text.contains("again in 4 s"))
         XCTAssertTrue(Status.waitingForOtherCopy(retryInSeconds: 8).text.contains("Another copy"))
         XCTAssertEqual(Status.failed("Run `uv sync`.").text, "Run `uv sync`.")
+    }
+
+    func testTheLogIsNamedWhereItIs() {
+        XCTAssertTrue(Status.restarting(inSeconds: 2).text.hasSuffix("(details in data/app.log)."))
+        let standalone = Status.restarting(inSeconds: 2).text(log: "~/Library/Noirate/app.log")
+        XCTAssertTrue(standalone.hasSuffix("(details in ~/Library/Noirate/app.log)."))
     }
 }

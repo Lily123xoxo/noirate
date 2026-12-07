@@ -23,9 +23,10 @@ from typing import IO
 
 import numpy as np
 
+from noirate import paths
 from noirate.audio import BLOCK, RATE
 
-PACKAGE = Path(__file__).resolve().parents[2] / "audio-io"
+PACKAGE = paths.REPO / "audio-io"
 
 # The only format this side understands. noirate-io's header must match it exactly.
 HEADER = {"rate": RATE, "block": BLOCK, "mic_channels": 1, "reference_channels": 2}
@@ -79,7 +80,20 @@ def _sources(package: Path) -> list[Path]:
 
 def binary(package: Path = PACKAGE) -> Path:
     """Path to the release build of noirate-io, building it first if it is missing or
-    older than its sources."""
+    older than its sources.
+
+    When `NOIRATE_IO` names a program (as in the standalone app, which has no sources
+    and no compiler), that is used as it is and nothing is built.
+    """
+    given = paths.noirate_io()
+    if given is not None:
+        if not given.is_file():
+            raise NoirateIOError(
+                f"{paths.IO_VARIABLE} names {given}, which is not there. Point it at "
+                f"noirate-io, or unset it to use the one built in the repository."
+            )
+        return given
+
     path = package / ".build" / "release" / "noirate-io"
     newest = max((p.stat().st_mtime for p in _sources(package)), default=0.0)
     if path.exists() and path.stat().st_mtime >= newest:

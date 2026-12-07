@@ -222,7 +222,8 @@ two-channel mode, which none of the clips can separate.
       minute as a problem", and `mark` and `live --record` refuse with a sentence that
       names the file. `live` reads it once when it starts and says in one line whether
       saving sound is on.
-    - **The file is the person's own.** It is in `data/`, which git ignores, so a choice
+    - **The file is the person's own.** It is in `data/` (in the standalone app, its data
+      folder; see "Packaging as a standalone app"), which git ignores, so a choice
       made on one Mac is never published. It holds settings that do not change the
       sound, kept apart from `Config` so they never enter a config's digest or a score.
       A missing file means the defaults; an unknown key or a value of the wrong kind is
@@ -311,8 +312,9 @@ BlackHole 2ch  ---->  Discord's microphone
   person has to fix, with a sentence on standard error, 64 for bad usage, and 2 when
   the devices are not delivering sound right now, so waiting and starting again may fix
   it. It exits 2 if no device callback arrives for 2 s.
-  `noirate live` itself exits 3 when another copy is already running, so the app
-  can tell that apart from a failure.
+  `noirate live` itself exits 3 when another copy is already running, and 4 when there
+  is no BlackHole device to play to, so the app can tell those apart from a failure.
+  Every other failure of `live` exits 1.
 - **What counts as "try again" (2).** No callbacks for 2 s; the combined device cannot
   be made, attached to or started; no default microphone, or no speaker device, at the
   moment it starts. These are what a sleep, a wake or a device change looks like. Not
@@ -409,16 +411,20 @@ and stops the same `noirate live` that runs from Terminal, and keeps it running.
   starts it again, waiting 2 s, then longer each time up to 30 s. If another copy is
   already running (started from Terminal), it waits and tries again. Sleep, wake and
   device changes no longer stop `live`: it waits for the devices itself (see "When the
-  devices stop").
-- **Menu:** what it is doing in one line (idle, running, restarting, or what went
-  wrong); "Save the last minute as a problem", which runs `mark`, shown only while
-  `data/settings.json` turns saving sound on; the Discord switch; "Quit". The app reads
-  that file when it opens and each time the menu opens, and never writes it: a missing
-  or unreadable file, or one the tool would refuse, hides the item. No menu item turns
-  saving sound on.
+  devices stop"). If BlackHole is missing (`live` exits 4), it says so and tries again
+  every 30 s, a wait that does not grow: installing BlackHole takes a person, and the
+  app should notice soon after they have.
+- **Menu:** what it is doing in one line (idle, running, restarting, BlackHole missing,
+  or what went wrong); "Get BlackHole…", shown only while BlackHole is missing, which
+  opens https://existential.audio/blackhole/ in the browser; "Save the last minute as a
+  problem", which runs `mark`, shown only while `settings.json` in the data folder
+  turns saving sound on; the Discord switch; "Quit". The app reads that file when it
+  opens and each time the menu opens, and never writes it: a missing or unreadable
+  file, or one the tool would refuse, hides the item. No menu item turns saving sound on.
 - **What it runs:** `.venv/bin/noirate live` in the repo, whose path is written
-  into the app when it is built. It does not call `uv` or the network at login.
-  Output goes to `data/app.log`, kept under 1 MB.
+  into the app when it is built; or, in the standalone app, the Python inside it (see
+  "Packaging as a standalone app"). It does not call `uv` or the network at login.
+  Output goes to `app.log` in the data folder (`data/` in the repo), kept under 1 MB.
 - **Built and installed by `scripts/build-app.sh`** into `~/Applications`, signed
   ad hoc. Rebuilding the app changes its signature, so macOS asks for the two
   permissions again; changing the Python code or `noirate-io` does not.
@@ -472,27 +478,87 @@ and stops the same `noirate live` that runs from Terminal, and keeps it running.
 ## Packaging as a standalone app
 
 `scripts/build-release.sh` builds `dist/Noirate.app` with everything inside it and
-`dist/Noirate-<version>.dmg` around it. The version comes from `pyproject.toml`.
+`dist/Noirate-<version>.dmg` around it. The version comes from `pyproject.toml` and is
+written into the app's `CFBundleShortVersionString` and `CFBundleVersion`. The script
+runs in steps and stops at the first that fails, naming it.
 
-- **What is inside the app:** the menu bar program, `noirate-io`, a relocatable Python
-  with the packages from `uv.lock`, the `noirate` package, the default config, the icon,
-  and the licence texts of everything bundled.
-- **Two ways the app can run.** Built by `scripts/build-app.sh`, its Info.plist names
-  the repository and it runs the tool from there: that is for development. Built by
-  `scripts/build-release.sh`, there is no repository: it runs the Python inside itself.
+- **What is inside the app:**
+  - `Contents/MacOS/Noirate`, the menu bar program, and `Contents/MacOS/noirate-io`,
+    both compiled in release mode.
+  - `Contents/Resources/python`: CPython 3.14, copied from the python-build-standalone
+    build that `uv` manages (relocatable). Trimmed: headers, man pages, pkg-config
+    files, the static-library folder, Tcl/Tk and tkinter, IDLE, turtledemo, ensurepip,
+    pip, the pydoc and `-config` scripts, every `__pycache__`, and
+    `libpython3.14.dylib`, since the interpreter has the standard library built in and
+    the shared library is only for programs that embed Python. `uv` writes its own
+    install folder into `_sysconfigdata`; the build puts back the build's `/install`.
+  - `Contents/Resources/python-packages`: exactly the packages in `uv.lock`
+    (`uv export --frozen --no-dev`, wheels only, hashes checked) and the `noirate` wheel
+    built from the repository, which carries the default config. Removed: numpy's own
+    test suite, console scripts, and `direct_url.json` (it names the build folder).
+  - `Contents/Resources/licences`: `NOTICES.txt`, listing each component with its
+    licence, and the licence texts from each package's metadata and from inside the
+    packages (livekit's lists WebRTC and the libraries in its native library), CPython's
+    `LICENSE.txt` and this project's `LICENSE`.
+  - `Contents/Resources/Noirate.icns`.
+- **Two ways the app can run**, decided by `ToolCommand` in AppCore from Info.plist.
+  With `NoirateRepo` (written by `scripts/build-app.sh`) it runs `.venv/bin/noirate`
+  in that repository, as before: that is for development. Without the key it is
+  standalone and runs `Contents/Resources/python/bin/python3 -m noirate live`, in its
+  data folder, with this environment added to the usual small one: `NOIRATE_DATA` (the
+  data folder), `NOIRATE_IO` (the bundled `noirate-io`), `PYTHONPATH` (the bundled
+  packages), `PYTHONPYCACHEPREFIX` (`python-cache` in the data folder),
+  `PYTHONNOUSERSITE=1` and `PYTHONSAFEPATH=1` (only what was bundled is imported). A
+  repository key that is there but unusable is reported as before, never taken to mean
+  standalone.
+- **How the tool is told where things are** (`noirate.paths`). Unset or empty means the
+  default, so a clone behaves exactly as before.
+
+  | Variable | What it moves | Default |
+  | --- | --- | --- |
+  | `NOIRATE_DATA` | Sessions, the corpus, `settings.json`, `live.pid` and `live-marks` | `data/` in the repository |
+  | `NOIRATE_IO` | The noirate-io program. Used as it is and never built; a missing one is an error naming the variable. | `audio-io/.build/release/noirate-io`, rebuilt when its sources are newer |
+  | `NOIRATE_CONFIG` | The config `live`, `replay` and `score` use without `--config` | `src/noirate/default.json`, which `configs/default.json` links to |
+
+  `python -m noirate` is the same as the `noirate` command. `code_version` runs git
+  only when there is a `.git` beside the package: on a Mac without Apple's developer
+  tools, `/usr/bin/git` opens their installer. Without one, takes record `null`.
 - **Where a standalone copy keeps things:** `~/Library/Application Support/Noirate`
-  holds what the repository's `data/` folder holds in development: session logs,
-  `settings.json`, any clips, the pid file and `app.log`. The tool is told where
-  through its environment, so there is still one code path.
-- **BlackHole stays a separate install.** It is a system audio driver. If it is missing
-  the app says so in its status line and offers a menu item that opens BlackHole's
-  download page; it does not install it.
-- **Signing:** ad hoc, every binary inside and then the app.
-- **The image** holds the app, a shortcut to the Applications folder, and a short text
-  file with the first-run steps: approve it under Privacy & Security, install
-  BlackHole and restart, open it, allow the two prompts, set the call app's input.
-- **The build never touches a running tool:** it compiles into its own folder and
-  writes only under `dist/`, which git ignores.
+  holds what the repository's `data/` folder holds in development (session logs,
+  `settings.json`, any clips, the pid file, `app.log`) and Python's compiled files.
+  Nothing is written inside the app: its signature covers every file in it. Its one
+  menu setting is in `~/Library/Preferences/local.noirate.app.plist`, as before.
+- **BlackHole stays a separate install.** It is a system audio driver. `live` exits 4
+  when it finds none; the app then says so in its status line, shows "Get BlackHole…",
+  which opens BlackHole's download page, and tries again every 30 s. It does not install
+  it. Each try shows "Running" for the second or so it takes to find BlackHole missing.
+- **Signing:** ad hoc. Every Mach-O file inside is signed first (24 in 0.1.0: the
+  interpreter, `noirate-io`, the `.so` and `.dylib` files), then the app, and
+  `codesign --verify --deep --strict` must pass.
+- **Nothing personal in the image.** The build stops if any file in the app names the
+  build machine's home folder. Swift compiles with `-file-prefix-map` and the two
+  binaries are stripped of their debug map (symbols stay), because both otherwise carry
+  the build folder.
+- **The image** (lzma-compressed, HFS+, volume "Noirate <version>") holds the app, a
+  shortcut to the Applications folder, and `Read me first.txt` with the first-run
+  steps: drag to Applications, approve it under Privacy & Security, install BlackHole
+  and restart, open it, allow the two prompts, set the call app's input; where it keeps
+  things and how to remove it.
+- **The build never touches a running tool:** it compiles into `audio-io/.build-release`
+  and writes only under `dist/` (intermediates in `dist/.work`, removed at the end),
+  both ignored by git. It installs a Python with `uv` only if `uv` has no 3.14.
+- **Measured on 2026-12-07 (0.1.0):** the app is 66 MB and the image 19 MB. The largest
+  parts are the interpreter (18 MB), livekit's native library (17 MB) and numpy
+  (14 MB). The bundled Python, in a clean environment with the variables the app sets
+  and a scratch data folder, ran `--help`, `devices` and a 5 s dry run: 100 to 101
+  blocks a second, slowest block 1.44 ms, nothing dropped, nothing written into the app.
+- **Not yet confirmed**, until it is opened from the image on a Mac: the "Open Anyway"
+  approval, the two permission prompts naming Noirate when its Python and `noirate-io`
+  ask, opening at login, and the BlackHole status and menu item.
+- **Licences still to complete:** `NOTICES.txt` names the libraries built into this
+  Python (OpenSSL, SQLite, libffi, mpdecimal, Expat, xz, bzip2, Zstandard, HACL*) with
+  their licences, but their texts are not copied, because uv's Python does not include
+  them; python-build-standalone lists them. Add them before a wider release.
 
 ## Getting better over time
 

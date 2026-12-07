@@ -1,8 +1,9 @@
 // Noirate.app: the menu bar shell around AppCore. See "Starting by itself" in DESIGN.md.
 //
 // No window and no Dock icon (LSUIElement, and the accessory policy). It watches
-// Discord, runs `.venv/bin/noirate live` in the repo while it should, and shows what
-// is happening in one menu line. The rules for when are all in AppCore's Supervisor;
+// Discord, runs `noirate live` while it should, and shows what is happening in one menu
+// line. What it runs is `ToolCommand`'s choice: `.venv/bin/noirate` in the repository
+// named in Info.plist, or, with no repository named, the Python inside this app. The rules for when are all in AppCore's Supervisor;
 // this file only connects them to AppKit, processes and files. Everything runs on the
 // main thread except the log, which has its own queue.
 //
@@ -30,7 +31,7 @@ final class MainQueueScheduler: Scheduler {
     }
 }
 
-/// Writes data/app.log from its own queue: the child's output arrives on other threads.
+/// Writes app.log from its own queue: the child's output arrives on other threads.
 final class AppLog {
     private let queue = DispatchQueue(label: "local.noirate.app.log")
     private let file: LogFile?
@@ -50,13 +51,16 @@ final class AppLog {
     func flush() { queue.sync {} }
 }
 
-/// Runs a command from the repo with the small environment, output to the log.
+/// Runs a tool command with the small environment, output to the log.
 func makeProcess(_ command: ToolCommand, arguments: [String], log: AppLog) -> Process {
     let process = Process()
     process.executableURL = command.executable
-    process.arguments = arguments
-    process.currentDirectoryURL = command.repo
-    process.environment = ToolCommand.environment(
+    process.arguments = command.arguments(arguments)
+    // Standalone, this is the data folder, which does not exist before the first run.
+    try? FileManager.default.createDirectory(
+        at: command.workingDirectory, withIntermediateDirectories: true)
+    process.currentDirectoryURL = command.workingDirectory
+    process.environment = command.environment(
         home: NSHomeDirectory(), tmpdir: ProcessInfo.processInfo.environment["TMPDIR"])
     process.standardInput = FileHandle.nullDevice
     let pipe = Pipe()
@@ -135,6 +139,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         title: "Save the last minute as a problem", action: #selector(markProblem), keyEquivalent: "")
     private let discordItem = NSMenuItem(
         title: "Only while Discord is open", action: #selector(toggleDiscordSwitch), keyEquivalent: "")
+    // Shown only while the tool reports that BlackHole is not installed.
+    private let blackHoleItem = NSMenuItem(
+        title: "Get BlackHole\u{2026}", action: #selector(getBlackHole), keyEquivalent: "")
 
     private var command: ToolCommand?
     private var log = AppLog(url: nil)
@@ -154,6 +161,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
         switch ToolCommand.from(
             infoValue: Bundle.main.object(forInfoDictionaryKey: ToolCommand.repoKey),
+            app: Bundle.main.bundleURL, home: NSHomeDirectory(),
             directoryExists: { path in
                 var isFolder: ObjCBool = false
                 return FileManager.default.fileExists(atPath: path, isDirectory: &isFolder)
@@ -169,7 +177,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             command = found
             log = AppLog(url: found.logFile)
         }
-        log.line("Noirate opened. Repo: \(command!.repo.path).")
+        if let repo = command!.repo {
+            log.line("Noirate opened. Repo: \(repo.path).")
+        } else {
+            log.line("Noirate opened, standalone. Data: \(command!.dataFolder.path).")
+        }
         readSettings()
         registerAtLogin()
 
@@ -254,6 +266,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         statusLine.isEnabled = false
         menu.addItem(statusLine)
         menu.addItem(.separator())
+        blackHoleItem.target = self
+        menu.addItem(blackHoleItem)
         markItem.target = self
         menu.addItem(markItem)
         discordItem.target = self
@@ -277,7 +291,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func refresh() {
         let status = supervisor?.status
-        var text = setupProblem ?? status?.text ?? Status.idle.text
+        let logName = command?.logShownAs(home: NSHomeDirectory()) ?? "app.log"
+        var text = setupProblem ?? (status ?? .idle).text(log: logName)
         if let markNote { text += " " + markNote }
         if let loginNote { text += " " + loginNote }
         statusLine.title = text
@@ -285,7 +300,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
         let symbol: String
         switch (setupProblem, status) {
-        case (.some, _), (_, .failed?): symbol = "exclamationmark.triangle"
+        case (.some, _), (_, .failed?), (_, .blackHoleMissing?): symbol = "exclamationmark.triangle"
         case (_, .running?): symbol = "waveform"
         case (_, .restarting?), (_, .stopping?): symbol = "arrow.clockwise"
         case (_, .waitingForOtherCopy?): symbol = "pause.circle"
@@ -296,6 +311,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         statusItem.button?.image = image
         statusItem.button?.toolTip = "Noirate: \(text)"
 
+        if case .blackHoleMissing? = status {
+            blackHoleItem.isHidden = false
+        } else {
+            blackHoleItem.isHidden = true
+        }
         markItem.isHidden = !savesClips
         markItem.isEnabled = savesClips && status == .running
         discordItem.isEnabled = supervisor != nil
@@ -314,6 +334,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     @objc private func markProblem() {
         guard let command, savesClips else { return }
         let process = makeProcess(command, arguments: ToolCommand.markArguments, log: log)
+        let logName = command.logShownAs(home: NSHomeDirectory())
         process.terminationHandler = { [weak self] ended in
             let code = exitCode(of: ended)
             DispatchQueue.main.async {
@@ -321,7 +342,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 self.markNote =
                     code == 0
                     ? "Saved the last minute as a problem take."
-                    : "Saving the last minute did not work (see data/app.log)."
+                    : "Saving the last minute did not work (see \(logName))."
                 self.refresh()
             }
         }
@@ -333,6 +354,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             log.line(markNote!)
             refresh()
         }
+    }
+
+    /// Opens BlackHole's download page in the browser. Installing it is the person's step.
+    @objc private func getBlackHole() {
+        NSWorkspace.shared.open(BlackHole.downloadPage)
     }
 
     @objc private func quit() { NSApp.terminate(nil) }

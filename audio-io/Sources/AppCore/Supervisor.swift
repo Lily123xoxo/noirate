@@ -15,10 +15,14 @@ public enum Status: Equatable {
     case stopping  // asked the tool to stop, waiting for it to exit
     case restarting(inSeconds: Int)  // it stopped by itself
     case waitingForOtherCopy(retryInSeconds: Int)  // `live` said another copy holds the lock
+    case blackHoleMissing(retryInSeconds: Int)  // `live` found no BlackHole to play to
     case failed(String)  // it could not be started at all; the sentence says why
 
-    /// The status line, as a plain sentence.
-    public var text: String {
+    /// The status line, as a plain sentence, for a repository copy.
+    public var text: String { text(log: "data/app.log") }
+
+    /// The status line, as a plain sentence; `log` is how the log file is named.
+    public func text(log: String) -> String {
         switch self {
         case .idle:
             return "Waiting for Discord to open."
@@ -27,9 +31,12 @@ public enum Status: Equatable {
         case .stopping:
             return "Stopping."
         case .restarting(let seconds):
-            return "It stopped by itself. Starting it again in \(seconds) s (details in data/app.log)."
+            return "It stopped by itself. Starting it again in \(seconds) s (details in \(log))."
         case .waitingForOtherCopy(let seconds):
             return "Another copy is already running, probably in Terminal. Trying again in \(seconds) s."
+        case .blackHoleMissing(let seconds):
+            return "BlackHole 2ch is not installed, and it is the microphone the call app "
+                + "listens to. Install it and restart the Mac. Checking again every \(seconds) s."
         case .failed(let sentence):
             return sentence
         }
@@ -68,6 +75,11 @@ public final class Supervisor {
     public static let steadyRun: Double = 60
     /// What `noirate live` exits with when another copy holds its pid lock.
     public static let otherCopyExitCode: Int32 = 3
+    /// What `noirate live` exits with when it finds no BlackHole device to play to.
+    public static let blackHoleMissingExitCode: Int32 = 4
+    /// How often to look again while BlackHole is missing. Fixed: installing it takes a
+    /// person, and the wait must not have grown long by the time they have.
+    public static let blackHoleWait: Double = 30
 
     /// Called whenever `status` changes.
     public var onStatus: ((Status) -> Void)?
@@ -142,6 +154,13 @@ public final class Supervisor {
                 reconcile()
                 return
             }
+            if code == Supervisor.blackHoleMissingExitCode {
+                let wait = Supervisor.blackHoleWait
+                log("BlackHole is not installed. Checking again in \(Int(wait)) s.")
+                status = .blackHoleMissing(retryInSeconds: Int(wait))
+                scheduleStart(after: wait, growing: false)
+                return
+            }
             let wait = nextWait
             if code == Supervisor.otherCopyExitCode {
                 log("Another copy of noirate live is running. Trying again in \(Int(wait)) s.")
@@ -204,8 +223,8 @@ public final class Supervisor {
         status = .running
     }
 
-    private func scheduleStart(after wait: Double) {
-        nextWait = min(nextWait * 2, Supervisor.longestWait)
+    private func scheduleStart(after wait: Double, growing: Bool = true) {
+        if growing { nextWait = min(nextWait * 2, Supervisor.longestWait) }
         pendingStart = scheduler.schedule(after: wait) { [weak self] in
             guard let self else { return }
             self.pendingStart = nil

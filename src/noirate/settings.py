@@ -2,7 +2,8 @@
 
 Kept apart from `Config`, which holds only what changes the sound and is recorded next
 to every score. These are read from `data/settings.json` in the repository folder,
-which git ignores, so a person's own choice is never published. A missing file means
+which git ignores, so a person's own choice is never published (the standalone app
+keeps it in its own data folder; see `paths`). A missing file means
 the defaults. Unknown keys and values of the wrong kind are an error, as in configs,
 so a typo cannot silently leave a setting at its default.
 
@@ -19,7 +20,9 @@ from dataclasses import dataclass, fields
 from pathlib import Path
 from typing import Any
 
-PATH = Path(__file__).resolve().parents[2] / "data" / "settings.json"
+from noirate import paths
+
+PATH = paths.DATA / "settings.json"  # in data/, or in NOIRATE_DATA
 
 TURN_ON = '{"save_clips": true}'
 

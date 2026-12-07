@@ -25,9 +25,10 @@ from typing import Any, Literal, get_args
 
 import numpy as np
 
+from noirate import paths
 from noirate.audio import read_wav
 
-DATA = Path(__file__).resolve().parents[2] / "data"
+DATA = paths.DATA  # data/ in the repository, or NOIRATE_DATA
 CORPUS = DATA / "corpus"
 SESSIONS = DATA / "sessions"
 

@@ -10,7 +10,10 @@ from dataclasses import dataclass, field, fields
 from pathlib import Path
 from typing import Any, Literal
 
-DEFAULT_PATH = Path(__file__).resolve().parents[2] / "configs" / "default.json"
+from noirate import paths
+
+# Shipped inside the package (configs/default.json links to it); NOIRATE_CONFIG moves it.
+DEFAULT_PATH = paths.default_config()
 
 
 class ConfigError(ValueError):

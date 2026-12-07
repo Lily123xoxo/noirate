@@ -45,7 +45,7 @@ from typing import IO, Protocol
 
 import numpy as np
 
-from noirate import helper, settings, storage, takes, watch
+from noirate import helper, paths, settings, storage, takes, watch
 from noirate.audio import BLOCK, RATE, SILENCE_DB, to_int16, write_wav
 from noirate.config import Config
 from noirate.pipeline import Pipeline, PipelineStats
@@ -54,7 +54,7 @@ from noirate.takes import CLEANED_FILE, MIC_FILE, REFERENCE_FILE, Take
 
 ROLLING_SECONDS = 120
 MARK_SECONDS = 60  # what `mark` saves
-PID_FILE = Path(__file__).resolve().parents[2] / "data" / "live.pid"
+PID_FILE = paths.DATA / "live.pid"  # in data/, or in NOIRATE_DATA
 
 METRICS_FILE = "metrics.jsonl"
 EVENTS_FILE = "events.jsonl"
@@ -112,6 +112,11 @@ class AlreadyRunning(LiveError):
     """Another live process holds the pid file. `live` exits with its own code for this
     (see `commands_live`), so Noirate.app can wait and retry instead of reporting a
     failure."""
+
+
+class BlackHoleMissing(LiveError):
+    """No BlackHole device to play to. `live` exits with its own code for this (see
+    `commands_live`), so Noirate.app can say so and offer BlackHole's download page."""
 
 
 def _now() -> str:
@@ -883,7 +888,7 @@ def find_blackhole() -> tuple[str, str]:
     """(uid, name) of the BlackHole device to play to, preferring the 2-channel one."""
     found = [d for d in helper.devices().get("play_to", []) if "BlackHole" in d.get("name", "")]
     if not found:
-        raise LiveError(INSTALL_BLACKHOLE)
+        raise BlackHoleMissing(INSTALL_BLACKHOLE)
     found.sort(key=lambda d: "2ch" not in d["name"])
     return found[0]["uid"], found[0]["name"]
 

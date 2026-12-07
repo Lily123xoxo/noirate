@@ -27,9 +27,11 @@ EXPECTED = (
     FileNotFoundError,
 )
 
-# `live` exits with this when another copy is already running, so Noirate.app can
-# tell "wait and try again" from a failure. Other failures exit 1.
+# `live` exits with these so Noirate.app can tell them from a failure: another copy is
+# already running (wait and try again), or BlackHole is not installed (say so, offer
+# its download page, check again now and then). Other failures exit 1.
 ALREADY_RUNNING_EXIT = 3
+BLACKHOLE_MISSING_EXIT = 4
 
 
 def _fail(error: Exception) -> int:
@@ -101,6 +103,9 @@ def _live(args: argparse.Namespace) -> int:
     except live.AlreadyRunning as error:
         print(str(error), file=sys.stderr)
         return ALREADY_RUNNING_EXIT
+    except live.BlackHoleMissing as error:
+        print(str(error), file=sys.stderr)
+        return BLACKHOLE_MISSING_EXIT
     return 0
 
 
@@ -246,7 +251,9 @@ def register(subparsers: argparse._SubParsersAction) -> None:
     run = subparsers.add_parser(
         "live", help="clean the microphone live and play it to BlackHole for Discord"
     )
-    run.add_argument("--config", help="pipeline settings (default: configs/default.json)")
+    run.add_argument(
+        "--config", help="pipeline settings (default: configs/default.json, or NOIRATE_CONFIG)"
+    )
     run.add_argument("--play-to", help="device UID to play to (default: BlackHole)")
     run.add_argument(
         "--record",

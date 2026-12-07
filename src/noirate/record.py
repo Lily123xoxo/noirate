@@ -141,7 +141,13 @@ def record(
 
 def code_version() -> str | None:
     """The git commit of this checkout, with "+dirty" if files differ from it; None
-    outside git. Reads git state only (no index refresh)."""
+    outside git. Reads git state only (no index refresh).
+
+    An installed copy (the standalone app) has no `.git` beside it, and git is not run
+    at all: on a Mac without Apple's developer tools, /usr/bin/git opens their installer.
+    """
+    if not (REPO / ".git").exists():
+        return None
     try:
         commit = subprocess.run(
             ["git", "-C", str(REPO), "rev-parse", "--short", "HEAD"],

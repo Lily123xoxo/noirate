@@ -36,16 +36,41 @@ installed it saves no sound at all.
   With headphones there is nothing to remove.
 - A call app that lets you choose its input device. Discord is the one it has been
   tested with, and the menu bar app starts the tool when Discord opens.
-- BlackHole 2ch, a free virtual audio device that acts as the virtual microphone. The
-  install script adds it through Homebrew.
+- BlackHole 2ch, a free virtual audio device that acts as the virtual microphone. It is
+  installed separately, from its maker's site or with Homebrew.
 
 ## Status
 
 Early. It has been built and used on one Mac (a MacBook Pro on macOS 27.3) with Discord.
-It has not been run on a freshly set up Mac or on an Intel Mac. [DESIGN.md](DESIGN.md)
-lists what is known to be rough.
+It has not been run on a freshly set up Mac or on an Intel Mac, and the disk image has
+been built and checked but not yet opened on another Mac. [DESIGN.md](DESIGN.md) lists
+what is known to be rough.
 
 ## Install
+
+### From the disk image
+
+The app in the disk image holds everything the tool needs, Python included. Nothing else
+is installed apart from BlackHole.
+
+1. Download `Noirate-<version>.dmg` from the Releases page of this repository and open
+   it.
+2. Drag Noirate onto the Applications folder next to it.
+3. Open Noirate from Applications. The first time, macOS refuses to open it, because it
+   is not signed with a paid Apple developer account. Close the message, go to System
+   Settings > Privacy & Security, and choose "Open Anyway" next to the line about
+   Noirate. Each new version asks for this once.
+4. Install BlackHole 2ch from [existential.audio](https://existential.audio/blackhole/),
+   or with `brew install --cask blackhole-2ch`, then restart the Mac. Until it is there,
+   Noirate's menu says so and offers "Get BlackHole…", which opens that page.
+5. Open Noirate. Its icon appears in the menu bar, and from then on it opens by itself
+   at login. The first time it starts the tool (when Discord is open), macOS asks
+   Noirate for microphone access and for system audio recording. Allow both.
+6. Set the call app's input device to BlackHole 2ch.
+
+The image's "Read me first.txt" has the same steps.
+
+### From source
 
 From the cloned repository:
 
@@ -68,11 +93,13 @@ device to BlackHole 2ch. After that there is nothing more to do. More under
 - **Stop:** choose "Quit" from its menu, then set the call app's input back to the
   microphone. While the input is BlackHole 2ch and the tool is not running, the call
   hears nothing at all.
-- **Without the app:** `uv run noirate live` in Terminal; Ctrl-C stops it.
+- **Without the app** (from source): `uv run noirate live` in Terminal; Ctrl-C stops it.
 
 ## What it keeps, and where
 
-Everything stays in `data/` inside the repository folder. Nothing is sent anywhere: the
+Everything stays in one folder on the Mac, called the data folder below:
+`~/Library/Application Support/Noirate` for the app from the disk image, and `data/`
+inside the repository folder when it runs from source. Nothing is sent anywhere: the
 only sound that leaves the Mac is the cleaned microphone, through your call app.
 
 - **Numbers, always:** levels, timings and anything that looked like a glitch, about
@@ -80,9 +107,9 @@ only sound that leaves the Mac is the cleaned microphone, through your call app.
 - **No sound, unless you turn it on.** As installed, the live tool saves no sound. It
   holds the last two seconds in memory to check its own cleaning, and nothing more.
 - **Turning it on** is for people who want to help track down a problem. Create
-  `data/settings.json` containing `{"save_clips": true}`, then quit Noirate and open
-  it again (or restart `live`). Delete the file to turn it off. Nothing in the app or
-  on the command line turns it on.
+  `settings.json` in the data folder containing `{"save_clips": true}`, then quit
+  Noirate and open it again (or restart `live`). Delete the file to turn it off. Nothing
+  in the app or on the command line turns it on.
 - **What it saves when on:** a 30-second clip around each detected glitch, at most one
   a minute. "Save the last minute as a problem" (or `mark`) keeps 60 seconds the same
   way, and `live --record` keeps a whole session. A clip holds the microphone, the
@@ -91,20 +118,26 @@ only sound that leaves the Mac is the cleaned microphone, through your call app.
   oldest are deleted.
 - **Takes you record yourself** with `record`, for testing changes, are saved whatever
   the setting: you ask for each one.
-- **A log,** `data/app.log`, kept under 1 MB.
+- **A log,** `app.log` in the data folder, kept under 1 MB.
+- **Python's compiled files** (the app from the disk image only), in `python-cache` in
+  the data folder, so later starts are quicker.
 
-Delete `data/`, with the tool stopped, to remove all of it.
+Delete the data folder, with the tool stopped, to remove all of it.
 
 ## Remove it
 
 1. Quit Noirate from its menu and set the call app's input back to the microphone.
-2. Switch off Noirate under System Settings > General > Login Items, then delete
-   `~/Applications/Noirate.app`. Remove its permissions under System Settings >
-   Privacy & Security if you like.
-3. If nothing else uses it, remove BlackHole with `brew uninstall --cask blackhole-2ch`,
-   then restart. If the install script added `uv` and nothing else needs it,
-   `brew uninstall uv`.
-4. Delete the repository folder. That also deletes `data/` and any recordings in it.
+2. Switch off Noirate under System Settings > General > Login Items, then delete the
+   app: `/Applications/Noirate.app` from the disk image, `~/Applications/Noirate.app`
+   from source. Remove its permissions under System Settings > Privacy & Security if
+   you like.
+3. If nothing else uses it, remove BlackHole with its own uninstaller or
+   `brew uninstall --cask blackhole-2ch`, then restart. If the install script added
+   `uv` and nothing else needs it, `brew uninstall uv`.
+4. Delete the data folder and any recordings in it: `~/Library/Application
+   Support/Noirate` (in Finder, Go > Go to Folder), or, from source, the repository
+   folder, which holds `data/`. Its one menu setting is in
+   `~/Library/Preferences/local.noirate.app.plist`.
 
 ## How it works
 
@@ -120,7 +153,8 @@ tracked are in [DESIGN.md](DESIGN.md).
 | `audio-io/Sources/NoirateApp`, `AppCore` | The menu bar app that starts the tool by itself, and its tested logic. |
 | `scripts/install.sh` | Takes a Mac with only this repository to a working tool. |
 | `scripts/build-app.sh` | Builds and installs the menu bar app. |
-| `configs/` | Pipeline settings. `default.json` is what the live tool runs. |
+| `scripts/build-release.sh` | Builds the standalone app and the disk image into `dist/`. |
+| `configs/` | Pipeline settings. `default.json` is what the live tool runs (a link to the copy in `src/noirate/`, which the app carries). |
 | `results/` | Scores over time. Numbers only. |
 | `data/` | Numbers, the log, `settings.json` if you made one, and any recordings. Ignored by git. |
 | `tests/` | Python tests. |
@@ -190,16 +224,22 @@ scripts/build-app.sh       # builds, signs and installs ~/Applications/Noirate.a
   menu bar and it is set to open at login. The first time it starts the tool (when
   Discord is open), macOS asks Noirate for microphone access and for system audio
   recording. Allow both. Rebuilding the app makes macOS ask again.
-- **The menu:** one line saying what it is doing; "Save the last minute as a problem"
-  (runs `mark`; shown only when `data/settings.json` turns saving sound on); "Only while
-  Discord is open" (on by default; off runs it all the time); "Quit", which stops the
-  tool cleanly.
-- **Its log:** `data/app.log`, kept under 1 MB.
+- **The menu:** one line saying what it is doing; "Get BlackHole…" (shown only while
+  BlackHole 2ch is missing; it opens BlackHole's download page); "Save the last minute
+  as a problem" (runs `mark`; shown only when `settings.json` in the data folder turns
+  saving sound on); "Only while Discord is open" (on by default; off runs it all the
+  time); "Quit", which stops the tool cleanly.
+- **Its log:** `app.log` in the data folder, kept under 1 MB.
 - **Switching it off:** System Settings > General > Login Items, switch off Noirate.
 - **Removing it:** see [Remove it](#remove-it).
 
 While it runs the tool, `uv run noirate live` in Terminal says another copy is
 running. If a copy started in Terminal is running, the app waits and tries again.
+
+Built this way, the app runs the tool from the repository. The disk image holds the
+same app with Python and the packages inside it, built with `scripts/build-release.sh`
+into `dist/` (it installs nothing). How the two differ is in DESIGN.md under
+"Packaging as a standalone app".
 
 ## Checks
 
@@ -222,7 +262,11 @@ under the same licence, with its source available.
   [LiveKit Python SDK](https://github.com/livekit/python-sdks) (Apache-2.0).
 - **[NumPy](https://numpy.org)** (BSD-3-Clause).
 - **[BlackHole 2ch](https://github.com/ExistentialAudio/BlackHole)** by Existential
-  Audio (GPL-3.0), the virtual microphone. It is installed separately through Homebrew
-  and is not included in this repository.
+  Audio (GPL-3.0), the virtual microphone. It is installed separately and is not
+  included in this repository or in the disk image.
+
+The app in the disk image also carries Python (from python-build-standalone) and the
+Python packages in `uv.lock`. Their licence texts, and a list of each with its licence,
+are inside it, in `Noirate.app/Contents/Resources/licences`.
 
 This project is not affiliated with Discord, Existential Audio or LiveKit.

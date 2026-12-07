@@ -15,3 +15,4 @@ data/
 # Swift build output
 .build/
 .build-app/
+.build-release/
