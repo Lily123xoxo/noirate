@@ -13,7 +13,6 @@ public enum Status: Equatable {
     case idle  // the switch is on and Discord is closed, or the app is quitting
     case running
     case stopping  // asked the tool to stop, waiting for it to exit
-    case restartingNow  // asked the tool to stop so it starts again at once, with a change
     case restarting(inSeconds: Int)  // it stopped by itself
     case waitingForOtherCopy(retryInSeconds: Int)  // `live` said another copy holds the lock
     case blackHoleMissing(retryInSeconds: Int)  // `live` found no BlackHole to play to
@@ -31,8 +30,6 @@ public enum Status: Equatable {
             return "Running: cleaning the microphone for Discord."
         case .stopping:
             return "Stopping."
-        case .restartingNow:
-            return "Starting it again with the new setting."
         case .restarting(let seconds):
             return "It stopped by itself. Starting it again in \(seconds) s (details in \(log))."
         case .waitingForOtherCopy(let seconds):
@@ -175,31 +172,6 @@ public final class Supervisor {
                 status = .restarting(inSeconds: Int(wait))
             }
             scheduleStart(after: wait)
-        }
-    }
-
-    /// Starts the tool again at once, so it picks up a change it reads only when it starts
-    /// (a new profile). A running tool is asked to stop and started again as soon as it
-    /// exits: a stop that was asked for, so not a crash, with no wait and no growing of
-    /// the wait after a crash. One waiting to start again (after a crash, another copy,
-    /// BlackHole missing) starts now. When it should not be running, or is already
-    /// stopping, nothing is done: its next start picks up the change.
-    public func restart() {
-        guard shouldRun else { return }
-        switch toolState {
-        case .running:
-            toolState = .stopping
-            log("Starting noirate live again to pick up a change.")
-            status = .restartingNow
-            tool.stop()
-        case .stopping:
-            return  // its exit starts it again
-        case .stopped:
-            guard let pending = pendingStart else { return }
-            pending.cancel()
-            pendingStart = nil
-            log("Starting noirate live now to pick up a change.")
-            launch()
         }
     }
 

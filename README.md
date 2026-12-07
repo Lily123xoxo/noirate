@@ -97,27 +97,33 @@ device to BlackHole 2ch. After that there is nothing more to do. More under
 
 ### Profiles
 
-While music plays, the canceller can cut bits of your voice, so it sounds rough and
-lossy, more so the louder the music. Turning the music down helps most. Two newer ways
-of protecting the voice are offered as profiles, so they can be tried on real calls:
+Standard is the default, and the one to use. It is the canceller as it has always been,
+and by ear it gave the cleanest result: the music gone, and nearly all of the voice kept
+when the music is not too loud. While music plays loudly the canceller can cut bits of
+your voice, so it sounds rough and lossy; turning the music down helps most.
+
+Two other profiles try to keep more of the voice while music plays. They exist for
+anyone who wants to experiment, and for future work on them. Both let more music
+through, so they are not offered in the menu; they are switched from the command line
+only.
 
 | Profile | What it is for |
 | --- | --- |
-| Standard (`standard`) | The canceller as it has always been, and the default. It removes the most music, but cuts the most voice while music plays. |
-| Protect voice (careful) (`protect-voice-careful`) | Keeps more of your voice while music plays: about half the damage when the music is loud. A little more music gets through between words and when nobody talks. The one to try first. |
+| Standard (`standard`) | The default. Removes the most music; cuts some voice while loud music plays. |
+| Protect voice (careful) (`protect-voice-careful`) | Keeps more of your voice while music plays: about half the damage when the music is loud. More music gets through, between words and when nobody talks. |
 | Protect voice (eager) (`protect-voice-eager`) | Keeps your voice closest to how it sounds with no music, but lets music back through on loud passages, even when nobody is talking. |
 
-- **From the menu:** "Voice over music" lists them, with a tick on the one in use.
-  Choosing another switches to it and starts the tool again straight away; the call
-  hears nothing for the moment that takes.
-- **From the command line** (from source): `uv run noirate profile` shows the one in use and what
-  each is for; `uv run noirate profile protect-voice-careful` switches. If the tool is
-  running, it is asked to stop, and the menu bar app starts it again within a couple of
-  seconds with the new profile. If you started it yourself in Terminal, start it again
-  there.
+- **Switching** (from source): `uv run noirate profile` shows the one in use and what
+  each is for; `uv run noirate profile protect-voice-careful` switches, and
+  `uv run noirate profile standard` switches back. If the tool is running, it is asked
+  to stop, and the menu bar app starts it again within a couple of seconds with the new
+  profile. If you started it yourself in Terminal, start it again there.
 - **Where the choice is kept:** `"profile"` in `settings.json` in the data folder, next
   to `save_clips`. No file, or no `profile` in it, means Standard. `live --config` (or
-  `NOIRATE_CONFIG`) still wins over the profile.
+  `NOIRATE_CONFIG`) still wins over the profile. The app from the disk image has no
+  `noirate` command, so there you write it yourself, for example
+  `{"profile": "protect-voice-careful"}` (keep `save_clips` if the file has it), then
+  quit and reopen Noirate.
 
 ## What it keeps, and where
 
@@ -255,9 +261,8 @@ scripts/build-app.sh       # builds, signs and installs ~/Applications/Noirate.a
 - **The menu:** one line saying what it is doing; "Get BlackHole…" (shown only while
   BlackHole 2ch is missing; it opens BlackHole's download page); "Save the last minute
   as a problem" (runs `mark`; shown only when `settings.json` in the data folder turns
-  saving sound on); "Voice over music", the [profiles](#profiles), with a tick on the
-  one in use (choosing another runs `noirate profile` and starts the tool again at
-  once); "Only while Discord is open" (on by default; off runs it all the time);
+  saving sound on); "Only while Discord is open" (on by default; off runs it all the
+  time);
   "Quit", which stops the tool cleanly.
 - **Its log:** `app.log` in the data folder, kept under 1 MB.
 - **Switching it off:** System Settings > General > Login Items, switch off Noirate.

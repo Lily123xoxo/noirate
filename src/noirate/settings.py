@@ -14,8 +14,8 @@ Two settings:
   and `live --record` is refused. Nothing in the command line or the menu bar app turns
   it on; only this file does. See decision 10 in DESIGN.md.
 - `profile` (default "standard"): which profile (`profiles`) `live` runs when no config
-  is given. `noirate profile <name>` and the menu bar app write it, through
-  `save_profile`, which keeps every other key as it was.
+  is given. `noirate profile <name>` writes it, through `save_profile`, which keeps
+  every other key as it was. The menu bar app only reads the file.
 
 Neither changes a config or its digest: a profile is only a choice between configs.
 """

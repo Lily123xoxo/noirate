@@ -335,6 +335,8 @@ a fresh start, so the first seconds are the canceller learning the room.
 - Listening: whether "careful" is better by ear, and whether the extra music in pauses
   is heard. Then whether it becomes the default. The recorded comparisons did not settle
   it, so both modes are now offered as profiles to try on real calls (decision 17).
+  Settled by ear for now: Standard stays the default, and the profiles are switched
+  from the command line only (decision 18).
 - The extra seconds on the two real clips: voice or false trigger.
 - "Careful" with noise suppression (the voice-safe copy then gets it too): not measured.
 - `score.py` still has the old measures. The ones above (the clean voice through the
@@ -498,7 +500,7 @@ voice is well over it at the microphone; each 6 dB matters.
     so they can be judged on real calls: the recorded comparisons under "The voice while
     music plays" could not settle which is better by ear.
     - **What a profile is:** a named config shipped inside the package, with a short
-      title for menus and a sentence on what it is for (`noirate.profiles`). Three:
+      title and a sentence on what it is for (`noirate.profiles`). Three:
       `standard` ("Standard"), which is `src/noirate/default.json` itself, so its digest
       is the default's (3e7d7efd42); `protect-voice-careful` and `protect-voice-eager`
       ("Protect voice (careful)", "Protect voice (eager)"), the default plus
@@ -514,15 +516,26 @@ voice is well over it at the microphone; each 6 dB matters.
     - **Switching:** `noirate profile` shows the one in use and what each is for;
       `noirate profile <name>` writes the choice (keeping the file's other keys) and, if
       `live` is running, sends it SIGTERM: it stops as for Ctrl-C, and the menu bar app
-      starts it again after its usual wait (2 s after a healthy run). The menu's "Voice
-      over music" submenu lists the three by title with a tick on the one the file
-      names; choosing one runs `noirate profile <name> --leave-running`, which only
-      writes the file, and then has the supervisor restart the tool itself
-      (`Supervisor.restart`): a stop it asked for, so not a crash, with no wait and no
-      growing of the wait after a crash.
+      starts it again after its usual wait (2 s after a healthy run). The menu no longer
+      offers them (decision 18).
     - **What is recorded:** `live` names the profile in its first lines, and each
       session's and each clip's `take.json` records `config_digest` and, when the
       config came from a profile, `profile`.
+18. **Profiles are switched from the command line only** (decided 2026-12-07). After
+    listening to the same recording cleaned with each profile ("The maintainer's verdict
+    by ear"), the maintainer found Standard by far the best and both voice-protection
+    profiles leaky. The menu's "Voice over music" submenu is removed, to keep the app
+    no-frills (decision 14). The profiles stay, reachable through `noirate profile` and
+    the `profile` key in the settings file, for anyone who wants to experiment and for
+    future work on them.
+    - **Removed with it:** what only the submenu used: `Profiles` in AppCore (titles,
+      ticks), `Supervisor.restart` and its status line, and `profile --leave-running`,
+      which let the app restart the tool itself after switching.
+    - **Kept:** the app still reads `profile` in the settings file only to check it the
+      way the tool does (`LocalSettings.profileNames`, which a Python test keeps in step
+      with `noirate.profiles`), so a file naming a profile still shows "Save the last
+      minute as a problem" when `save_clips` is true, and one the tool would refuse hides
+      it. The app never passes a profile: the tool reads the file itself when it starts.
 
 ## How the pieces fit
 
@@ -672,12 +685,11 @@ and stops the same `noirate live` that runs from Terminal, and keeps it running.
   or what went wrong); "Get BlackHole…", shown only while BlackHole is missing, which
   opens https://existential.audio/blackhole/ in the browser; "Save the last minute as a
   problem", which runs `mark`, shown only while `settings.json` in the data folder
-  turns saving sound on; "Voice over music", the profiles (decision 17), with a tick on
-  the one that file names; the Discord switch; "Quit". The app reads that file when it
-  opens and each time the menu opens, and never writes it itself: choosing a profile
-  runs `noirate profile`, which does. A missing file means saving off and Standard
-  ticked; an unreadable file, or one the tool would refuse, hides the save item and
-  ticks no profile. No menu item turns saving sound on.
+  turns saving sound on; the Discord switch; "Quit". No profiles: they are switched
+  from the command line (decision 18). The app reads that file when it opens and each
+  time the menu opens, and never writes it. A missing file means saving off; an
+  unreadable file, or one the tool would refuse, hides the save item. No menu item
+  turns saving sound on.
 - **What it runs:** `.venv/bin/noirate live` in the repo, whose path is written
   into the app when it is built; or, in the standalone app, the Python inside it (see
   "Packaging as a standalone app"). It does not call `uv` or the network at login.

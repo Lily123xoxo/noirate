@@ -36,55 +36,37 @@ final class LocalSettingsTests: XCTestCase {
         XCTAssertFalse(saves(""))
     }
 
-    // MARK: - The profile
+    // MARK: - A profile in the file
 
-    func read(_ text: String) -> LocalSettings.Contents? {
-        LocalSettings.read(fileContents: Data(text.utf8))
-    }
-
-    func testNoFileMeansTheStandardProfile() {
-        XCTAssertEqual(LocalSettings.read(fileContents: nil), LocalSettings.Contents())
-        XCTAssertEqual(LocalSettings.read(fileContents: nil)?.profile, "standard")
-        XCTAssertEqual(read("{}")?.profile, "standard")
-        XCTAssertEqual(read(#"{"save_clips": true}"#)?.profile, "standard")
-    }
-
-    func testTheFileNamesAProfile() {
-        XCTAssertEqual(
-            read(#"{"profile": "protect-voice-eager"}"#),
-            LocalSettings.Contents(savesClips: false, profile: "protect-voice-eager"))
-    }
-
+    /// The tool reads `profile` itself; it must not hide "Save the last minute".
     func testAProfileDoesNotHideSavingSound() {
-        let both = #"{"save_clips": true, "profile": "protect-voice-careful"}"#
-        XCTAssertTrue(saves(both))
-        XCTAssertEqual(read(both)?.profile, "protect-voice-careful")
+        for name in LocalSettings.profileNames {
+            XCTAssertTrue(saves(#"{"save_clips": true, "profile": "\#(name)"}"#), name)
+            XCTAssertFalse(saves(#"{"save_clips": false, "profile": "\#(name)"}"#), name)
+            XCTAssertFalse(saves(#"{"profile": "\#(name)"}"#), name)
+        }
     }
 
-    /// The tool refuses these files, so the menu ticks no profile and saving is off.
-    func testAFileTheToolWouldRefuseTicksNothing() {
-        XCTAssertNil(read(#"{"profile": "loud"}"#))
-        XCTAssertNil(read(#"{"profile": "Standard"}"#))
-        XCTAssertNil(read(#"{"profile": 1}"#))
-        XCTAssertNil(read(#"{"profile": null}"#))
+    /// The tool refuses these files, so it saves nothing: off here too.
+    func testAFileTheToolWouldRefuseMeansOff() {
         XCTAssertFalse(saves(#"{"save_clips": true, "profile": "loud"}"#))
-        XCTAssertNil(read(#"{"save_clips": 1, "profile": "standard"}"#))
-        XCTAssertNil(read(#"{"profile": "standard", "colour": "red"}"#))
-        XCTAssertNil(read("{"))
+        XCTAssertFalse(saves(#"{"save_clips": true, "profile": "Standard"}"#))
+        XCTAssertFalse(saves(#"{"save_clips": true, "profile": 1}"#))
+        XCTAssertFalse(saves(#"{"save_clips": true, "profile": null}"#))
+        XCTAssertFalse(saves(#"{"save_clips": 1, "profile": "standard"}"#))
+        XCTAssertFalse(saves(#"{"save_clips": true, "profile": "standard", "colour": "red"}"#))
     }
 
-    func testReadsTheProfileFromTheFile() throws {
+    func testReadsAFileThatNamesAProfile() throws {
         let data = FileManager.default.temporaryDirectory
             .appendingPathComponent("LocalSettingsTests-\(UUID().uuidString)", isDirectory: true)
         defer { try? FileManager.default.removeItem(at: data) }
         let file = ToolCommand(app: URL(fileURLWithPath: "/Applications/Noirate.app"), data: data)
             .settingsFile
-        XCTAssertEqual(LocalSettings.read(at: file), LocalSettings.Contents())  // missing
+        XCTAssertFalse(LocalSettings.savesClips(at: file))  // missing
         try FileManager.default.createDirectory(at: data, withIntermediateDirectories: true)
         try Data(#"{"save_clips": true, "profile": "protect-voice-eager"}"#.utf8).write(to: file)
-        XCTAssertEqual(
-            LocalSettings.read(at: file),
-            LocalSettings.Contents(savesClips: true, profile: "protect-voice-eager"))
+        XCTAssertTrue(LocalSettings.savesClips(at: file))
     }
 
     func testReadsTheFileInTheRepoDataFolder() throws {

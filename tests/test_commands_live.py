@@ -318,7 +318,8 @@ def test_profile_lists_them_and_the_current_one(
     assert "  standard (current): Standard. " in out
     assert "  protect-voice-careful: Protect voice (careful). " in out
     assert "  protect-voice-eager: Protect voice (eager). " in out
-    assert "noirate profile <name>" in out and "Voice over music" in out
+    assert out.endswith("Switch with `uv run noirate profile <name>`.\n")
+    assert "menu" not in out  # switched from the command line only (decision 18)
     assert not settings_file.exists()  # listing writes nothing
 
 
@@ -364,17 +365,6 @@ def test_switching_asks_a_running_tool_to_stop(capsys, settings_file: Path, sign
     out = capsys.readouterr().out
     assert commands_live.RESTARTED in out
     assert "within a couple of seconds" in out and "start it again there" in out
-
-
-def test_switching_with_leave_running_sends_nothing(
-    capsys, settings_file: Path, signals: list
-) -> None:
-    """What the menu bar app runs: it restarts the tool itself."""
-    with live.pid_file():
-        assert run("profile", "protect-voice-eager", "--leave-running") == 0
-    assert signals == []
-    assert json.loads(settings_file.read_text()) == {"profile": "protect-voice-eager"}
-    assert "keeps its old profile until it starts again" in capsys.readouterr().out
 
 
 def test_switching_to_the_current_one_changes_nothing(

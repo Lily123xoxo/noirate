@@ -1,5 +1,5 @@
 """Profiles: the named configs shipped in the package, which one `live` runs, and that
-the menu bar app lists the same ones. Nothing here reads the real settings file (see
+the menu bar app accepts the same names in the settings file. Nothing here reads the real settings file (see
 `settings_file` in conftest)."""
 
 import re
@@ -104,9 +104,11 @@ def test_the_environment_variable_wins_over_the_profile(tmp_path: Path) -> None:
     assert f"given with {paths.CONFIG_VARIABLE}" in choice.line(Config())
 
 
-def test_the_menu_bar_app_lists_the_same_profiles() -> None:
-    """AppCore's `Profiles` holds the names and titles the menu shows; they must be the
-    ones here, in the same order."""
-    swift = (REPO / "audio-io" / "Sources" / "AppCore" / "Profiles.swift").read_text()
-    found = re.findall(r'Profile\(name: "([^"]+)", title: "([^"]+)"\)', swift)
-    assert found == [(p.name, p.title) for p in profiles.PROFILES]
+def test_the_menu_bar_app_accepts_the_same_profile_names() -> None:
+    """AppCore's `LocalSettings.profileNames` decides whether the app takes the settings
+    file as one the tool accepts (and so whether it offers "Save the last minute"); it
+    must hold the names here, in the same order."""
+    swift = (REPO / "audio-io" / "Sources" / "AppCore" / "LocalSettings.swift").read_text()
+    line = re.search(r"static let profileNames = \[(.*)\]", swift)
+    assert line is not None
+    assert tuple(re.findall(r'"([^"]+)"', line.group(1))) == profiles.NAMES

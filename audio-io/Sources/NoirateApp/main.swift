@@ -139,9 +139,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         title: "Save the last minute as a problem", action: #selector(markProblem), keyEquivalent: "")
     private let discordItem = NSMenuItem(
         title: "Only while Discord is open", action: #selector(toggleDiscordSwitch), keyEquivalent: "")
-    // "Voice over music": the profiles, with a tick on the one settings.json names.
-    private let profileItem = NSMenuItem(title: Profiles.menuTitle, action: nil, keyEquivalent: "")
-    private var profileItems: [NSMenuItem] = []
     // Shown only while the tool reports that BlackHole is not installed.
     private let blackHoleItem = NSMenuItem(
         title: "Get BlackHole\u{2026}", action: #selector(getBlackHole), keyEquivalent: "")
@@ -153,11 +150,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var setupProblem: String?  // when there is nothing it can run
     private var loginNote: String?  // when it could not be set to open at login
     private var markNote: String?  // the result of the last "Save the last minute"
-    private var profileNote: String?  // when switching profile did not work
-    // The profile settings.json names, read with savesClips; nil for a file the tool
-    // would refuse, which ticks none.
-    private var currentProfile: String? = Profiles.standard
-    private var switchingProfile = false  // `profile <name>` is running
     // Whether data/settings.json turns saving sound on. Read at launch and each time the
     // menu opens; nothing in the app changes it. Off: "Save the last minute" is hidden.
     private var savesClips = false
@@ -204,7 +196,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         supervisor.onLog = { [weak self] in self?.log.line($0) }
         supervisor.onStatus = { [weak self] _ in
             self?.markNote = nil
-            self?.profileNote = nil
             self?.refresh()
         }
         self.live = live
@@ -279,18 +270,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.addItem(blackHoleItem)
         markItem.target = self
         menu.addItem(markItem)
-        let profiles = NSMenu(title: Profiles.menuTitle)
-        profiles.autoenablesItems = false
-        for profile in Profiles.all {
-            let item = NSMenuItem(
-                title: profile.title, action: #selector(chooseProfile(_:)), keyEquivalent: "")
-            item.target = self
-            item.representedObject = profile.name
-            profiles.addItem(item)
-            profileItems.append(item)
-        }
-        profileItem.submenu = profiles
-        menu.addItem(profileItem)
         discordItem.target = self
         menu.addItem(discordItem)
         menu.addItem(.separator())
@@ -305,12 +284,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         refresh()
     }
 
-    /// Only reads the file. A missing one means saving sound is off and the standard
-    /// profile; an unreadable one, or one the tool would refuse, saving off and no tick.
+    /// Only reads the file, for `save_clips`. A missing one, an unreadable one, or one the
+    /// tool would refuse means saving sound is off. A `profile` in it is the tool's to read.
     private func readSettings() {
-        let contents = command.flatMap { LocalSettings.read(at: $0.settingsFile) }
-        savesClips = contents?.savesClips ?? false
-        currentProfile = command == nil ? nil : contents?.profile
+        savesClips = command.map { LocalSettings.savesClips(at: $0.settingsFile) } ?? false
     }
 
     private func refresh() {
@@ -318,7 +295,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let logName = command?.logShownAs(home: NSHomeDirectory()) ?? "app.log"
         var text = setupProblem ?? (status ?? .idle).text(log: logName)
         if let markNote { text += " " + markNote }
-        if let profileNote { text += " " + profileNote }
         if let loginNote { text += " " + loginNote }
         statusLine.title = text
         statusLine.toolTip = text
@@ -327,7 +303,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         switch (setupProblem, status) {
         case (.some, _), (_, .failed?), (_, .blackHoleMissing?): symbol = "exclamationmark.triangle"
         case (_, .running?): symbol = "waveform"
-        case (_, .restarting?), (_, .stopping?), (_, .restartingNow?): symbol = "arrow.clockwise"
+        case (_, .restarting?), (_, .stopping?): symbol = "arrow.clockwise"
         case (_, .waitingForOtherCopy?): symbol = "pause.circle"
         default: symbol = "waveform.slash"
         }
@@ -343,11 +319,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         markItem.isHidden = !savesClips
         markItem.isEnabled = savesClips && status == .running
-        profileItem.isEnabled = supervisor != nil
-        for (item, entry) in zip(profileItems, Profiles.menuItems(current: currentProfile)) {
-            item.state = entry.ticked ? .on : .off
-            item.isEnabled = supervisor != nil && !switchingProfile
-        }
         discordItem.isEnabled = supervisor != nil
         discordItem.state = defaults.bool(forKey: AppDelegate.onlyWhileDiscordKey) ? .on : .off
     }
@@ -384,42 +355,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             log.line(markNote!)
             refresh()
         }
-    }
-
-    /// Runs `profile <name> --leave-running`, which writes the choice into settings.json,
-    /// then has the supervisor start the tool again at once so it runs the new profile.
-    @objc private func chooseProfile(_ sender: NSMenuItem) {
-        guard let command, let name = sender.representedObject as? String,
-            let profile = Profiles.named(name), !switchingProfile,
-            Profiles.needsSwitch(to: name, current: currentProfile)
-        else { return }
-        let process = makeProcess(command, arguments: ToolCommand.profileArguments(name), log: log)
-        let logName = command.logShownAs(home: NSHomeDirectory())
-        process.terminationHandler = { [weak self] ended in
-            let code = exitCode(of: ended)
-            DispatchQueue.main.async {
-                guard let self else { return }
-                self.switchingProfile = false
-                self.readSettings()
-                if code == 0 {
-                    self.profileNote = nil
-                    self.supervisor?.restart()
-                } else {
-                    self.profileNote = Profiles.failedNote(profile, log: logName)
-                }
-                self.refresh()
-            }
-        }
-        log.line("Switching to the \(name) profile.")
-        switchingProfile = true
-        do {
-            try process.run()
-        } catch {
-            switchingProfile = false
-            profileNote = "\(Profiles.failedNote(profile, log: logName)) \(error.localizedDescription)"
-            log.line(profileNote!)
-        }
-        refresh()
     }
 
     /// Opens BlackHole's download page in the browser. Installing it is the person's step.

@@ -1,16 +1,18 @@
 """Profiles: named configs shipped inside the package, one of which the live tool runs.
 
-A profile is a config file with a name for the command line, a short title for menus and
-a sentence on what it is for. They travel in the package (as `default.json` does), so a
+A profile is a config file with a name for the command line, a short title and a
+sentence on what it is for. They travel in the package (as `default.json` does), so a
 clone and the standalone app have the same ones; `configs/` in the repository links to
 them, for `sweep` and `listen`. Which one `live` runs is the `profile` key in the local
 settings file (`settings`); missing means "standard", which is the default config itself,
 so a Mac that never chose one runs exactly what it always did. A config given with
 `--config`, or through `NOIRATE_CONFIG`, still wins over the profile.
 
-They exist so the two ways of protecting the voice while music plays can be judged on
-real calls (see "The voice while music plays" in DESIGN.md). The Swift menu lists the
-same names and titles (`Profiles` in AppCore); a test checks the two agree.
+They exist so the two ways of protecting the voice while music plays can be tried on
+real calls (see "The voice while music plays" in DESIGN.md). By ear the standard one was
+the best, so it stays the default and the others are switched from the command line only
+(`noirate profile`; decision 18). The menu bar app checks the names when it reads the
+settings file (`LocalSettings.profileNames` in AppCore); a test checks the two agree.
 """
 
 from collections.abc import Mapping
@@ -33,7 +35,7 @@ class Profile:
     """One named config the live tool can run."""
 
     name: str  # for the command line and the settings file
-    title: str  # for menus
+    title: str  # for people to read
     file: Path
     about: str  # what it is for, in a sentence or two
 
@@ -55,8 +57,7 @@ PROFILES: tuple[Profile, ...] = (
         "Protect voice (careful)",
         FOLDER / "protect-voice-careful.json",
         "Keeps more of your voice while music plays: about half the damage when the music "
-        "is loud. A little more music gets through between words and when nobody talks. "
-        "The one to try first.",
+        "is loud. A little more music gets through between words and when nobody talks.",
     ),
     Profile(
         "protect-voice-eager",

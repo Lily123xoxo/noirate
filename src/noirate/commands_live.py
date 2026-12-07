@@ -154,21 +154,18 @@ def _profile(args: argparse.Namespace) -> int:
             mark = " (current)" if profile.name == current else ""
             text = f"{profile.name}{mark}: {profile.title}. {profile.about}"
             print(textwrap.fill(text, 88, initial_indent="  ", subsequent_indent="    "))
-        print(
-            "Switch with `uv run noirate profile <name>`, or from Noirate's menu under "
-            '"Voice over music".'
-        )
+        print("Switch with `uv run noirate profile <name>`.")
     else:
-        _switch(args.name, current, args.leave_running)
+        _switch(args.name, current)
     overridden = _profile_overridden()
     if overridden:
         print(overridden)
     return 0
 
 
-def _switch(name: str, current: str, leave_running: bool) -> None:
-    """Writes the choice and, unless told not to, asks a running live tool to stop so that
-    it starts again with it."""
+def _switch(name: str, current: str) -> None:
+    """Writes the choice and asks a running live tool to stop, so that it starts again
+    with it."""
 
     chosen = profiles.get(name)  # refuses an unknown name before anything is written
     if chosen.name == current:
@@ -176,9 +173,7 @@ def _switch(name: str, current: str, leave_running: bool) -> None:
         return
     settings.save_profile(chosen.name)
     print(f"Switched to the {chosen.name} profile ({chosen.title}), in {settings.PATH}.")
-    if leave_running:
-        print("The live tool, if it is running, keeps its old profile until it starts again.")
-    elif live.ask_to_stop() is not None:
+    if live.ask_to_stop() is not None:
         print(RESTARTED)
     else:
         print("The live tool is not running. It uses this profile the next time it starts.")
@@ -355,11 +350,5 @@ def register(subparsers: argparse._SubParsersAction) -> None:
     )
     profile.add_argument(
         "name", nargs="?", default=None, help=f"the profile to switch to: {profiles.listed()}"
-    )
-    profile.add_argument(
-        "--leave-running",
-        action="store_true",
-        help="only write the choice; do not ask a running live tool to stop (the menu bar "
-        "app restarts it itself)",
     )
     profile.set_defaults(run=_guarded(_profile))
