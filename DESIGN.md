@@ -843,11 +843,15 @@ macOS's "Open Anyway" step was not exercised).
 - **Registering to open at login failed**: "The operation couldn't be completed.
   Operation not permitted". macOS still held a login record for the same app at its
   earlier location (`~/Applications`, the copy built from the repository), which had
-  just been deleted. Whether the failure is that stale record or something about a
-  copy in /Applications is not known. To find out: restart the Mac, open the app
-  again and read the first lines of `app.log`; it tries to register at every launch.
-  Until then the app can be added by hand under System Settings > General >
-  Login Items.
+  just been deleted.
+- **After a restart it did not open.** The only login record (`sfltool dumpbtm`)
+  still pointed at the deleted `~/Applications` copy, so macOS had nothing to open.
+  Fixed by hand: the old entry was removed and `/Applications/Noirate.app` added under
+  System Settings > General > Login Items & Extensions. After the next restart the
+  app opened by itself about 15 s after boot, and `app.log` shows no registration
+  error. So the cause was the stale record, not the copy being in /Applications.
+  Anyone moving the app should remove its old Login Items entry. The app does not
+  yet notice a record that points at a missing copy.
 - Still untried: the "Open Anyway" step on a downloaded copy, and a Mac without
   BlackHole.
 
