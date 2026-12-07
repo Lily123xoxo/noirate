@@ -624,11 +624,15 @@ def serve(
 
     # Per-second counters.
     mic_sq = ref_sq = out_sq = 0.0
-    second_blocks = second_silenced = 0
+    second_blocks = second_silenced = second_mic_silent = 0
     second_slowest = second_peak = second_mic_peak = 0.0
     caps_before = stats.cap_triggers
+    stats.capped_loudest = 0.0
     drops_before = getattr(stream, "capture_drops", 0)
     fills_before = getattr(stream, "play_fills", 0)
+    gaps_before = getattr(stream, "input_gaps", 0)
+    # Sum of squares of a 10 ms block below which the microphone delivered nothing.
+    mic_silent_sq = BLOCK * 10 ** (watch.MIC_SILENT_DBFS / 10)
     last_error: Exception | None = None
 
     started = clock()
@@ -645,9 +649,13 @@ def serve(
     def write_metrics(now: float) -> None:
         nonlocal mic_sq, ref_sq, out_sq, second_blocks, second_silenced, second_slowest
         nonlocal second_peak, second_mic_peak, caps_before, drops_before, fills_before, last_error
+        nonlocal second_mic_silent, gaps_before
         caps = stats.cap_triggers
         drops = getattr(stream, "capture_drops", 0)
         fills = getattr(stream, "play_fills", 0)
+        gaps = getattr(stream, "input_gaps", 0)
+        capped = stats.capped_loudest
+        stats.capped_loudest = 0.0
         line = {
             "time": _now(),
             "elapsed_s": round(now - started, 3),
@@ -662,6 +670,9 @@ def serve(
             "slowest_ms": round(second_slowest, 3),
             "noirate_io_dropped": drops - drops_before,
             "noirate_io_filled": fills - fills_before,
+            "noirate_io_gaps": gaps - gaps_before,
+            "mic_silent": second_mic_silent,
+            "capped_from_dbfs": _dbfs(capped, 1) if caps > caps_before else SILENCE_DB,
         }
         metrics.write(json.dumps(line) + "\n")
         second = watch.Second(**{name: line[name] for name in watch.Second.__dataclass_fields__})
@@ -674,9 +685,9 @@ def serve(
                 f"failed: {last_error!r}"
             )
         mic_sq = ref_sq = out_sq = 0.0
-        second_blocks = second_silenced = 0
+        second_blocks = second_silenced = second_mic_silent = 0
         second_slowest = second_peak = second_mic_peak = 0.0
-        caps_before, drops_before, fills_before = caps, drops, fills
+        caps_before, drops_before, fills_before, gaps_before = caps, drops, fills, gaps
 
     try:
         for mic, reference in stream.blocks():
@@ -704,7 +715,10 @@ def serve(
 
             summary.blocks += 1
             second_blocks += 1
-            mic_sq += float(np.dot(mic, mic))
+            block_sq = float(np.dot(mic, mic))
+            mic_sq += block_sq
+            if block_sq < mic_silent_sq:
+                second_mic_silent += 1
             flat = reference.reshape(-1)
             ref_sq += float(np.dot(flat, flat))
             out_sq += float(np.dot(cleaned, cleaned))
@@ -911,6 +925,10 @@ class _Started:
     @property
     def play_fills(self) -> int:
         return getattr(self._stream, "play_fills", 0)
+
+    @property
+    def input_gaps(self) -> int:
+        return getattr(self._stream, "input_gaps", 0)
 
     def close(self) -> None:
         self._stream.close()

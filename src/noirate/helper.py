@@ -43,6 +43,7 @@ EXIT_USAGE = 64
 # lines are counted: the total at the end repeats them.
 _DROPS = re.compile(r"In the last second: .*?(\d+) capture blocks dropped")
 _FILLS = re.compile(r"In the last second: .*?(\d+) times silence was played")
+_GAPS = re.compile(r"In the last second: .*?(\d+) gaps in the input from Core Audio")
 
 
 class NoirateIOError(RuntimeError):
@@ -168,8 +169,9 @@ def read_blocks(pipe: IO[bytes]) -> Iterator[tuple[np.ndarray, np.ndarray]]:
 class NoirateIOLog(threading.Thread):
     """Reads noirate-io's standard error to the end, passing lines on and keeping the last
     few. Also adds up the capture blocks noirate-io reports dropping, so a stall in Python
-    shows up in the numbers, and the times it played silence because no cleaned block
-    was waiting."""
+    shows up in the numbers, the times it played silence because no cleaned block was
+    waiting, and the gaps Core Audio left in the input (where the microphone and the
+    speaker feed can come back out of step)."""
 
     def __init__(self, pipe: IO[bytes], echo: bool = True) -> None:
         super().__init__(name="noirate-io stderr", daemon=True)
@@ -178,6 +180,7 @@ class NoirateIOLog(threading.Thread):
         self.lines: deque[str] = deque(maxlen=20)
         self.capture_drops = 0
         self.play_fills = 0
+        self.input_gaps = 0
 
     def run(self) -> None:
         for raw in iter(self._pipe.readline, b""):
@@ -191,6 +194,9 @@ class NoirateIOLog(threading.Thread):
             found = _FILLS.search(line)
             if found:
                 self.play_fills += int(found.group(1))
+            found = _GAPS.search(line)
+            if found:
+                self.input_gaps += int(found.group(1))
             if self.echo:
                 print(line, file=sys.stderr, flush=True)
 
@@ -219,6 +225,11 @@ class Stream:
     def play_fills(self) -> int:
         """Times noirate-io has reported playing silence because no cleaned block was waiting."""
         return self.log.play_fills if self.log else 0
+
+    @property
+    def input_gaps(self) -> int:
+        """Gaps in the input that noirate-io has reported Core Audio leaving."""
+        return self.log.input_gaps if self.log else 0
 
     def _failure(self, code: int) -> NoirateIOError:
         """An error for an exit code other than a normal stop, with noirate-io's sentence."""

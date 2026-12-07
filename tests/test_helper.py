@@ -341,3 +341,19 @@ def test_log_adds_up_silence_filled_in() -> None:
     assert log.play_fills == 15 and log.capture_drops == 2
     stream = helper.Stream(process=FakeProcess(b""), rate=48000, block=BLOCK, log=log)
     assert stream.play_fills == 15
+
+
+def test_log_adds_up_gaps_in_the_input() -> None:
+    """2026-12-07: the microphone fell out of step with the speaker feed at a gap Core
+    Audio left in the input, so the gaps go into the numbers too."""
+    stderr = (
+        b"noirate-io: In the last second: 1 gaps in the input from Core Audio.\n"
+        b"noirate-io: In the last second: 2 capture blocks dropped because standard output was "
+        b"not read fast enough; 2 gaps in the input from Core Audio.\n"
+        b"noirate-io: Stopped: asked to stop. In total: 3 gaps in the input from Core Audio.\n"
+    )
+    log = helper.NoirateIOLog(io.BytesIO(stderr), echo=False)
+    log.run()
+    assert log.input_gaps == 3 and log.capture_drops == 2
+    stream = helper.Stream(process=FakeProcess(b""), rate=48000, block=BLOCK, log=log)
+    assert stream.input_gaps == 3

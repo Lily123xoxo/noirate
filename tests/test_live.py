@@ -101,6 +101,9 @@ def test_one_metrics_line_per_second(tmp_path: Path) -> None:
         "slowest_ms",
         "noirate_io_dropped",
         "noirate_io_filled",
+        "noirate_io_gaps",
+        "mic_silent",
+        "capped_from_dbfs",
     }
     # A sine of amplitude 0.1 is -23.0 dBFS; doubled, -17.0; halved, -29.0.
     assert first["mic_dbfs"] == pytest.approx(-23.0, abs=0.1)
@@ -109,8 +112,39 @@ def test_one_metrics_line_per_second(tmp_path: Path) -> None:
     assert first["peak_dbfs"] == pytest.approx(-26.0, abs=0.1)  # halved: peak 0.05
     assert first["mic_peak_dbfs"] == pytest.approx(-20.0, abs=0.1)  # peak 0.1
     assert first["noirate_io_filled"] == 0
+    assert [line["mic_silent"] for line in lines] == [0, 0, 0, 0]
+    # What the cap turned down, as it was before: the halved tone, -29.0 dBFS.
+    assert [line["capped_from_dbfs"] for line in lines] == [-29.0, -120.0, -29.0, -120.0]
     assert first["elapsed_s"] == pytest.approx(1.0)
     assert 0 <= first["slowest_ms"] < 100
+
+
+def test_metrics_count_a_silent_microphone_and_input_gaps(tmp_path: Path) -> None:
+    """2026-12-07: while an audio driver was removed, Core Audio filled the microphone
+    with zeros for seconds and left gaps in the input. Each second says how many blocks
+    of the microphone were silent, and how many gaps noirate-io reported."""
+    session = make_session(tmp_path)
+    clock = FakeClock()
+    rng = np.random.default_rng(3)
+    made = []
+    for i in range(250):
+        mic = (0.01 * rng.standard_normal(BLOCK)).astype(np.float32)  # about -40 dBFS
+        if 120 <= i < 135:
+            mic[:] = 0.0  # the microphone delivered nothing
+        if i == 140:
+            mic *= np.float32(1e-3)  # -100 dBFS: as good as nothing
+        made.append((mic, np.zeros((BLOCK, 2), dtype=np.float32)))
+
+    def gap(i: int) -> None:
+        if i == 160:
+            stream.input_gaps = 2
+
+    stream = FakeStream(made, clock=clock, before=gap)
+    stream.input_gaps = 0
+    serve(stream, FakePipeline(), session, clock=clock)
+    lines = metrics(session)
+    assert [line["mic_silent"] for line in lines] == [0, 16, 0]
+    assert [line["noirate_io_gaps"] for line in lines] == [0, 2, 0]
 
 
 def test_session_take_records_config_and_version(tmp_path: Path) -> None:

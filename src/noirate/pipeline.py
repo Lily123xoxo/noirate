@@ -27,6 +27,10 @@ class PipelineStats:
     blocks: int = 0
     cap_triggers: int = 0  # blocks the safety cap had to turn down
     peak: float = 0.0  # loudest output sample so far, 0..1
+    # The loudest block the cap turned down, as it was before (mean power, 0..1), since
+    # this was last set to 0. The live loop sets it to 0 every second, so its metrics say
+    # whether what the cap stopped could have been heard (see DESIGN.md, 2026-12-07).
+    capped_loudest: float = 0.0
 
 
 def _quantize(values: np.ndarray, pcm: np.ndarray) -> None:
@@ -149,6 +153,7 @@ class Pipeline:
         if out_power > ceiling:
             np.multiply(out, np.float32(math.sqrt(ceiling / out_power)), out=out)
             stats.cap_triggers += 1
+            stats.capped_loudest = max(stats.capped_loudest, out_power)
         np.clip(out, -1.0, 1.0, out=out)
 
         stats.blocks += 1

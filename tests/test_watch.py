@@ -87,6 +87,15 @@ def test_too_loud_on_a_cap_trigger() -> None:
     assert found.numbers["mic_peak_dbfs"] == -20.0
 
 
+def test_a_cap_trigger_on_comfort_noise_is_not_too_loud() -> None:
+    """2026-12-07: 764 triggers in one session, every one on the canceller's comfort
+    noise (at most -59.8 dBFS) over a microphone that had gone silent."""
+    assert check(Watcher(), seconds(3, cap_triggers=80, capped_from_dbfs=-59.8)) == []
+    assert check(Watcher(), seconds(3, cap_triggers=80, capped_from_dbfs=-50.0)) == []
+    (found,) = check(Watcher(), seconds(1, cap_triggers=1, capped_from_dbfs=-49.9))
+    assert found.sign == "too_loud" and found.numbers["capped_from_dbfs"] == -49.9
+
+
 def test_too_loud_when_the_output_is_well_above_the_microphone() -> None:
     (found,) = check(Watcher(), seconds(1, peak_dbfs=-0.5, mic_peak_dbfs=-6.0))
     assert found.sign == "too_loud"
@@ -122,6 +131,21 @@ def test_broken_stream_fires(changes: dict, words: str) -> None:
     found = check(Watcher(), seconds(3) + seconds(1, start=4, **changes))
     assert len(found) == 1 and found[0].sign == "broken_stream" and found[0].elapsed_s == 4.0
     assert words in found[0].detail
+
+
+def test_a_silent_microphone_is_a_broken_stream_after_the_first_2_s() -> None:
+    """A session's first 100 to 150 ms of microphone are nothing; later, silence means
+    Core Audio filled it in."""
+    assert check(Watcher(), seconds(2, mic_silent=15)) == []
+    (found,) = check(Watcher(), seconds(2) + seconds(1, start=3, mic_silent=27))
+    assert found.sign == "broken_stream" and found.numbers["mic_silent"] == 27
+    assert "the microphone delivered nothing for 27 blocks (270 ms)" in found.detail
+
+
+def test_a_gap_in_the_input_is_a_broken_stream() -> None:
+    (found,) = check(Watcher(), seconds(1, noirate_io_gaps=1))
+    assert found.sign == "broken_stream" and found.numbers["noirate_io_gaps"] == 1
+    assert "Core Audio left 1 gap in the input" in found.detail
 
 
 def test_98_to_102_blocks_are_fine() -> None:

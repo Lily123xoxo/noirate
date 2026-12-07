@@ -56,6 +56,16 @@ PEAK_DBFS = -1.0
 # 0.0 dBFS, and each time the raw microphone itself had peaked at -0.8 to 0.0 dBFS: the
 # input clipped and the output only matched it.
 PEAK_ABOVE_MIC_DB = 1.0
+# A 10 ms microphone block quieter than this means the microphone delivered nothing: on
+# all 17 clips of 2026-12-07 a working microphone's quietest block was -52 to -77 dBFS
+# (room noise), and blocks below -80 came only where Core Audio filled the input with
+# zeros (session starts, gaps in the input, 6.5 s of the 20:56 clip).
+MIC_SILENT_DBFS = -80.0
+# A cap trigger only counts as "too loud" if the block it turned down was louder than
+# this before. On 2026-12-07 the cap triggered 764 times in one session, and in every
+# triggered block on the clips the canceller's output was at most -59.8 dBFS: its comfort
+# noise, over a microphone that had gone silent. Nothing that quiet is a loud noise.
+CAP_AUDIBLE_DBFS = -50.0
 BLOCKS_PER_SECOND = (98, 102)
 STARTUP_FILL_SECONDS = 2.0
 SLOW_BLOCK_MS = 5.0
@@ -92,6 +102,11 @@ class Second:
     slowest_ms: float
     noirate_io_dropped: int
     noirate_io_filled: int  # times noirate-io played silence because no block was waiting
+    noirate_io_gaps: int = 0  # gaps Core Audio left in the input, as noirate-io reported
+    mic_silent: int = 0  # microphone blocks below MIC_SILENT_DBFS: it delivered nothing
+    # The loudest block the safety cap turned down, as it was before; None if not known,
+    # and then every cap trigger counts as too loud.
+    capped_from_dbfs: float | None = None
 
 
 @dataclass(frozen=True)
@@ -235,9 +250,13 @@ class Watcher:
             second.peak_dbfs > PEAK_DBFS
             and second.peak_dbfs - second.mic_peak_dbfs > PEAK_ABOVE_MIC_DB
         )
-        if second.cap_triggers > 0 or loud:
+        # The cap turning down comfort noise over a silent microphone is not a jump.
+        capped = second.cap_triggers > 0 and (
+            second.capped_from_dbfs is None or second.capped_from_dbfs > CAP_AUDIBLE_DBFS
+        )
+        if capped or loud:
             parts = []
-            if second.cap_triggers > 0:
+            if capped:
                 parts.append(
                     f"the safety cap triggered {_times(second.cap_triggers, 'time', 'times')}"
                 )
@@ -255,7 +274,12 @@ class Watcher:
                         "cap_triggers": second.cap_triggers,
                         "peak_dbfs": second.peak_dbfs,
                         "mic_peak_dbfs": second.mic_peak_dbfs,
-                    },
+                    }
+                    | (
+                        {"capped_from_dbfs": second.capped_from_dbfs}
+                        if second.capped_from_dbfs is not None
+                        else {}
+                    ),
                 )
             )
 
@@ -265,7 +289,18 @@ class Watcher:
         # of the 2026-12-07 18:27 session, with nothing lost), so counts are not judged yet.
         settled = started >= STARTUP_FILL_SECONDS - 0.01
         wrong_count = full and settled and not low <= second.blocks <= high
-        if second.silenced or second.noirate_io_dropped or filled or wrong_count:
+        # The microphone delivers 100 to 150 ms of nothing when a session starts; later it
+        # means Core Audio filled it in (2026-12-07, while an audio driver was removed).
+        mic_silent = second.mic_silent if settled else 0
+        gaps = second.noirate_io_gaps
+        if (
+            second.silenced
+            or second.noirate_io_dropped
+            or filled
+            or wrong_count
+            or mic_silent
+            or gaps
+        ):
             parts = []
             if second.silenced:
                 parts.append(
@@ -279,6 +314,13 @@ class Watcher:
                 parts.append(f"noirate-io filled in silence {_times(filled, 'time', 'times')}")
             if wrong_count:
                 parts.append(f"{second.blocks} blocks arrived in the second instead of about 100")
+            if mic_silent:
+                parts.append(
+                    f"the microphone delivered nothing for {_times(mic_silent, 'block', 'blocks')} "
+                    f"({mic_silent * 10} ms)"
+                )
+            if gaps:
+                parts.append(f"Core Audio left {_times(gaps, 'gap', 'gaps')} in the input")
             events.append(
                 Event(
                     "broken_stream",
@@ -289,6 +331,8 @@ class Watcher:
                         "silenced": second.silenced,
                         "noirate_io_dropped": second.noirate_io_dropped,
                         "noirate_io_filled": second.noirate_io_filled,
+                        "noirate_io_gaps": second.noirate_io_gaps,
+                        "mic_silent": second.mic_silent,
                     },
                 )
             )

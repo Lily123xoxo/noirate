@@ -50,7 +50,8 @@ where only the speakers were sounding.
 - **Separate left and right made no difference on this take** (18.2 against 18.3 dB).
   The case for it rests on made-up recordings so far (38.6 against 20.4 dB on the
   test suite's stereo signal). It stays the default because it costs nothing; settle
-  it with real takes of wide stereo music.
+  it with real takes of wide stereo music. Settled on 2026-12-07 with real wide stereo:
+  separate is better (see "Worse after Background Music was removed").
 - **The delay hint is not worth pursuing.** The canceller finds the delay itself. It
   also only accepts a hint while echo cancellation is on, so the pipeline ignores
   `stream_delay_ms` otherwise.
@@ -71,6 +72,103 @@ and Discord's input set to BlackHole 2ch. By ear, on the call: "working brillian
 - `noirate-io` filled in silence 15 times because no cleaned block was waiting: 14 in the
   first second after starting, 1 later. Each is at most one device callback, about
   10 ms. Starting with a block or two already queued should remove the first 14.
+
+## Worse after Background Music was removed (2026-12-07)
+
+The user reported the cleaned microphone as "a lot worse" than earlier in the day.
+Background Music had been removed at about 20:54 to 20:56, so apps now play straight to
+the speakers. The live session that was running (`2026-12-07_205448_live`) showed 764
+safety-cap triggers, 17 "too loud" and 8 "broken stream" detections in its first 207 s,
+against no triggers in any earlier session apart from 11 just after one wake.
+
+**What went wrong: the microphone, for about 35 s, below the tool.** Between 82 and
+118 s into the session (20:56:11 to 20:56:47) Core Audio stopped delivering the
+microphone properly while the driver was removed:
+
+- The microphone was silent (every sample zero, or about -90 dBFS) for 6.5 s of the
+  30 s clip `2026-12-07_205621_problem-auto-broken-stream`, in runs of up to 270 ms
+  and four whole seconds below -75 dBFS. In every other session the quietest second of
+  the microphone was -55 to -62 dBFS, and on all 17 clips its quietest 10 ms block
+  outside these moments was -52 to -77 dBFS. The user's voice was simply missing.
+- noirate-io reported "gaps in the input from Core Audio" at those moments, and four
+  seconds had only 53 to 80 blocks. Nothing was dropped or filled in by noirate-io:
+  the whole device stalled.
+- At the first gap (20.0 s into that clip) the microphone came back 26.3 ms later
+  relative to the speaker feed: 46.0 ms before, 72.3 ms after, measured only over
+  stretches where the microphone was live. The feed had zeros for 22 frames at the same
+  instant, the microphone for 12981. noirate-io pads only the tap, and only by what a
+  callback is short, so the shift is Core Audio's. The canceller found the new delay by
+  itself: 32.7 dB of the speaker sound was removed between 20.5 and 21.4 s. By the next
+  clip (`..._205819_...`, two minutes later) the lag was 46.0 ms again.
+- One more gap at 200 s: 150 ms of silent microphone and a second of 65 blocks.
+
+Since then (from 120 s to 775 s, the latest numbers read) the session matches the
+earlier ones: with the speakers playing, the output is a median 22.9 dB under the
+microphone (21.2 and 22.7 dB in the two long sessions before), no microphone second
+below -62 dBFS, no cap triggers. Nothing showed whether the gaps were caused by the
+driver removal itself or by something else at the same time.
+
+**The 764 cap triggers were a symptom, not the fault.** While the microphone was
+silent the canceller produced comfort noise, at most -59.8 dBFS in every triggered
+block on the clips. Six dB over a silent microphone is far below that, so the cap
+turned the noise down. Nothing audible was capped, and the cap is not what the user
+heard. The 11 triggers after the wake and the 13 at the start of this session were
+the same thing: the microphone delivers 100 to 150 ms of nothing when a session starts.
+
+**Real stereo in the feed is not the cause, and separate left and right is right.** Since
+Background Music went, the feed is wider (in speakers-only seconds the side signal is
+within 2 dB of the mid, against 5 to 98 dB under it before). The canceller does use both channels, and does not
+mix them: given (L, -L), which mixes to silence, it still removed 52.9 dB of a made-up
+echo of L. It starts each stream in a one-channel mode and takes longer to learn
+two different channels: about 12 s to pass 45 dB on made-up stereo, 4 s with one
+channel. Replayed from a fresh start, speakers-only seconds from 5 s on:
+
+| Clip | Stereo (default) | Mono | Left and right as mid and side | Left, then right, in two passes |
+| --- | --- | --- | --- | --- |
+| `..._205819_...` (after) | 21.4 dB quieter; 36.0 dB of the speaker sound removed | 15.1; 23.5 | 20.5; 28.0 | 17.6; 34.0 |
+| `..._195431_...` (before, stereo) | 22.3; 36.0 | 19.8; 30.7 | 22.0; 35.3 | 22.9; 39.7 |
+| First take | 15.6; 15.4 | 16.2; 14.8 | 16.5; 14.6 | 19.8; 14.4 |
+
+"Removed" here is the leak measure with both channels as inputs (below). Nothing beat
+the default clearly, and mono is clearly worse on the clip that matters, so the config
+is unchanged. On `..._205819_...` the live output removed a median 43.8 dB per 2 s
+window by the watcher's measure, in line with the clips from before (45.4 on the stereo
+one, 37.6 to 59.8 on the others, 18.4 on the first take).
+
+**Also seen.** The speaker sound at the microphone is about 4 dB louder for the same
+feed level than before (median -1.6 against -4.2 to -7.2 dB), since the speaker volume
+is now applied after the tap; in absolute terms it is no louder (median -36.9 dBFS
+against -33 to -36). The lag is 46.0 ms, up from 45.2 to 45.4. Skipping silent
+microphone blocks in the canceller was tried and rejected: after the dropouts it helped
+in two stretches (by 7 and 34 dB) and hurt in one (by 47 dB).
+
+**The leak check cannot see leftover sound that differs between left and right.** It
+mixes the feed to one channel first. On `..._205819_...`, in windows where the user
+talked over near-mono sound, it read 44 to 54 dB removed, and the same measure with left
+and right as two inputs read 17 to 22 dB. That is still far over the 6 dB that counts
+as a leak, so no detection would have changed, but with stereo now normal it should
+become two-channel. Not done yet: its thresholds were set with the one-channel version.
+
+**What changed (watching only; the sound is exactly as before).** The watcher now says
+what happened instead of "too loud":
+
+- Each second's metrics carry `mic_silent` (10 ms microphone blocks below -80 dBFS),
+  `noirate_io_gaps` (gaps Core Audio left in the input, from noirate-io's report) and
+  `capped_from_dbfs` (how loud the loudest block the cap turned down was before it did).
+- "Broken stream" now includes a silent microphone after the first 2 s, and any input
+  gap.
+- A cap trigger counts as "too loud" only if what it turned down was above -50 dBFS.
+
+On the clips: the "too loud" detections at the start of the 19:37 and 20:54 sessions
+go away; `..._205621_...` gives 10 "broken stream" seconds naming the silent microphone
+instead of 7 "too loud"; `..._205819_...` reports its 150 ms of silence; nothing changes
+on the other 13 clips. The live tool picks this up at its next restart.
+
+**What would settle the rest.** A clip of the next input gap with `noirate_io_gaps` in its
+metrics would show whether the microphone falls silent at every gap or only while a
+driver is being removed. A `mixed` take of wide stereo music, with the user talking from
+a known second, would show how much of the user's voice the canceller takes away in
+two-channel mode, which none of the clips can separate.
 
 ## Decisions
 
@@ -394,8 +492,8 @@ session. They are constants in `watch.py`; change them there and here together.
 | --- | --- | --- |
 | Speaker sound in the output | The canceller is leaking: speaker sound that was in the microphone is still in what was sent. | Over a 2 s window, less than 6 dB of the speaker sound in the microphone was removed, for 2 windows in a row. Not judged in the first 5 s of a session, when the speakers are silent, when the feed cannot be found in the microphone, or when the speaker sound is more than 13 dB under the rest of the microphone. |
 | Voice being cut | The output is much quieter than the microphone although nothing is playing. | Speakers silent for 2 s, microphone above -45 dBFS, cleaned more than 6 dB below it, for 2 s in a row. |
-| Too loud | Something made the output jump. | The safety cap triggered, or a cleaned sample above -1 dBFS that is also more than 1 dB above the loudest raw microphone sample of the same second. |
-| Broken stream | Sound was lost or late. | Any block replaced with silence, any block dropped by `noirate-io`, a second with fewer than 98 or more than 102 blocks, or silence filled in by `noirate-io`. The last two are not judged in the first 2 s, while the stream is starting: the first second of the 18:27 session on 2026-12-07 had 93 blocks with nothing lost, and was caught as a false alarm before this exception was added. |
+| Too loud | Something made the output jump. | The safety cap turned down a block that was above -50 dBFS before it did, or a cleaned sample above -1 dBFS that is also more than 1 dB above the loudest raw microphone sample of the same second. Cap triggers on quieter blocks are the canceller's comfort noise over a silent microphone (2026-12-07). |
+| Broken stream | Sound was lost or late. | Any block replaced with silence, any block dropped by `noirate-io`, a second with fewer than 98 or more than 102 blocks, or silence filled in by `noirate-io`, a gap Core Audio left in the input, or a microphone block below -80 dBFS (it delivered nothing). The block count, filled-in silence and a silent microphone are not judged in the first 2 s, while the stream is starting: the first second of the 18:27 session on 2026-12-07 had 93 blocks with nothing lost, and was caught as a false alarm before this exception was added; every session starts with 100 to 150 ms of silent microphone. |
 | Slow | Processing is close to its 10 ms budget. | A block that took more than 5 ms. Logged only: it never starts a clip. |
 
 Tuned after the first 45 minutes of real use (2026-12-07), which saved 12 clips, 11 with
@@ -451,8 +549,11 @@ What is written where:
   nothing was caught. `noirate events` ends with a line saying there are no clips
   when the settings file has saving sound off.
 - `metrics.jsonl` also carries `peak_dbfs` (loudest cleaned sample that second),
-  `mic_peak_dbfs` (loudest raw microphone sample that second) and
-  `noirate_io_filled` (times `noirate-io` played silence because no block was waiting).
+  `mic_peak_dbfs` (loudest raw microphone sample that second),
+  `noirate_io_filled` (times `noirate-io` played silence because no block was waiting),
+  `noirate_io_gaps` (gaps Core Audio left in the input, as `noirate-io` reported them),
+  `mic_silent` (10 ms microphone blocks below -80 dBFS) and `capped_from_dbfs` (the
+  loudest block the cap turned down, as it was before; -120 when it did not trigger).
 - A clip's `take.json` has `source` ("auto" or "marked"), `session`, and `events`, each
   with `at_s`, its position in seconds from the clip's start. These keys are written
   only when set; older `take.json` files still load.

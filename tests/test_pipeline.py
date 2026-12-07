@@ -226,3 +226,27 @@ def test_blocks_are_fast_enough_for_live_use() -> None:
     average_ms, worst_ms = 1000 * float(np.mean(times)), 1000 * max(times)
     print(f"per block: average {average_ms:.3f} ms, worst {worst_ms:.3f} ms")
     assert average_ms < 2.0
+
+
+def test_the_cap_records_how_loud_a_block_was_before_it_turned_it_down() -> None:
+    """The live loop logs this every second, so a trigger on comfort noise over a silent
+    microphone can be told from a real jump (DESIGN.md, 2026-12-07). The sound is the
+    same as without it: the cap still turns the block down."""
+    rng = np.random.default_rng(11)
+    mic = scaled_to(rng.standard_normal(10 * BLOCK).astype(np.float32), -40.0)
+    reference = np.zeros((len(mic), 2), dtype=np.float32)
+    # 20 dB of gain and no canceller: every block is 14 dB over the cap's 6 dB.
+    config = Config(echo_cancellation=False, high_pass_filter=False, output_gain_db=20.0)
+    p = Pipeline(config)
+    loudest = loudest_mic_db = -120.0
+    for start in range(0, len(mic), BLOCK):
+        block = mic[start : start + BLOCK]
+        out = p.process(block, reference[start : start + BLOCK])
+        loudest = max(loudest, level_db(block) + 20.0)
+        loudest_mic_db = max(loudest_mic_db, level_db(block))  # the window holds all 10
+        assert level_db(out) == pytest.approx(loudest_mic_db + 6.0, abs=0.1)
+    assert p.stats.cap_triggers == 10
+    assert 10 * np.log10(p.stats.capped_loudest) == pytest.approx(loudest, abs=0.1)
+    p.stats.capped_loudest = 0.0  # what the live loop does every second
+    p.process(np.zeros(BLOCK, dtype=np.float32), np.zeros((BLOCK, 2), dtype=np.float32))
+    assert p.stats.capped_loudest == 0.0

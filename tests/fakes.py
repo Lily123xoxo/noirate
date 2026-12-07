@@ -94,5 +94,7 @@ class FakePipeline:
             out[3] = np.nan
         if i in self.cap_on:
             self._stats.cap_triggers += 1
+            power = float(np.mean(np.square(out, dtype=np.float64)))
+            self._stats.capped_loudest = max(self._stats.capped_loudest, power)
         self._stats.blocks += 1
         return out
