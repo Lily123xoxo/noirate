@@ -539,6 +539,35 @@ old play queue in the same simulation, so the call should hear only a few ms mor
 over a long session, are for the next sessions' logs. The measurements above are from the
 old path.
 
+**First live run of the clock bridge (2026-12-08, from 21:00:44).** Session
+`2026-12-08_210047_live`, first 42 minutes:
+
+- Core Audio accepted that `noirate-io` leaves BlackHole's inputs unread (no warning
+  line). Callbacks are 512 frames on the combined device and on BlackHole.
+- Writes landed 10.3 to 10.5 ms ahead of BlackHole's clock in every minute's report: no
+  slide. The held measure stayed between 34.4 and 35.4 ms against the 35.0 ms target.
+- The minute lines' resampling rate ranged from -49 to +33 ppm. Most of that is the
+  loop's proportional part reacting to fractions of a millisecond of queue (0.1 ms moves
+  it about 13 ppm); the learned clock difference is not printed on its own.
+- Four blocks took 10 to 15 ms to process; none caused silence.
+- **It ran empty four times:** 21:04:34 (5 callbacks of silence, then 4 blocks dropped on
+  resuming), 21:05:00 (2, and 1 block dropped), 21:07:47 (1) and 21:41:27 (1); the watcher
+  saved takes at 21:04:44, 21:07:57 and 21:41:37. In each of those seconds Python cleaned
+  100 or 101 blocks and none took over 1.6 ms, so the time was lost where nothing is
+  measured: between `noirate-io` writing a captured block, Python reading it, and the
+  cleaned block coming back. The old path filled in silence 3 times in 64 minutes, one
+  callback each. Running empty costs more on the bridge, because it waits for its whole
+  target and drops the backlog before playing again (at 21:04:34 about 50 ms of silence
+  and 40 ms of sound skipped). The simulation behind the target predicted about one an
+  hour.
+
+**Not changed yet, on purpose:** reproduce it and find where the time goes first. The
+obvious changes could make it worse: keeping the late blocks instead of dropping them
+raises the delay until the loop works it off, and a larger target adds delay to every
+call. What would show it: `noirate-io` timing each block's round trip (a captured block
+written to Python until its cleaned block comes back) and logging the late ones, next to
+what the rest of the Mac was doing at those moments.
+
 ## Decisions
 
 1. **The canceller is WebRTC's**, through the `livekit` Python package
