@@ -392,6 +392,70 @@ The roughness that started this was heard with much louder music (speaker feed u
 -22 dBFS). The advice that follows from all of it: keep the music low enough that the
 voice is well over it at the microphone; each 6 dB matters.
 
+## Choppy on a call, better after a restart (2026-12-08)
+
+During the live session `2026-12-08_173632_live` the user switched Discord back to the
+raw microphone: the other people on the call heard the cleaned voice as choppy and
+broken, also while the user talked alone with the video they were watching paused.
+Turning off Discord's own echo cancellation and noise suppression on the BlackHole
+input did not help. Quitting and reopening the app at 18:40 did: the new session
+(`2026-12-08_184046_live`) sounded clearly better. When the choppiness started within
+the 64-minute session is not known. The user marked two minutes from the menu, at 18:31
+and at 18:40.
+
+**The stream was not broken.** Over the 64 minutes: no blocks dropped or replaced with
+silence, no gaps in the input, no silent microphone and no cap triggers after the first
+2 s, 99 to 102 blocks a second, and `noirate-io` filled in silence 3 times (one callback
+each). The slowest block took 19.4 ms; 19 blocks were over 5 ms, 7 of them over 10 ms.
+The microphone, the speakers and BlackHole were all at 48 kHz, and the combined device
+has drift compensation on for BlackHole and the tap. Python used about 9% of a core.
+
+**The cleaned sound in the clips is not broken where the user said it was.** Measured
+on 10 ms moments:
+
+- With the feed digitally silent and the user talking (8.8 s of the 18:31 mark), the
+  output was a median 0.2 dB under the microphone; 6% of moments were more than 6 dB under.
+- The speaker feed is everything the speakers play, so the other people on the call
+  are in it: pausing the video does not make the speakers silent. In the 18:31 mark the
+  feed switches between digital silence and -15 to -30 dBFS as people talk.
+- Where the voice was clearly over the speaker sound (microphone over -35 dBFS and at
+  least 10 dB over the feed, delayed 50 ms, plus the clip's median microphone-over-feed
+  level in moments the output had removed by 25 dB or more), 14% of moments came out
+  more than 6 dB under the microphone in the 18:31 mark, and 30% in the 18:40 mark,
+  where the speakers played for the whole minute. This rough measure is not the one in
+  "The voice while music plays", but the figures fit what that section found (35% of
+  speech moments cut with the voice 12 dB over the music): known damage, not a new fault.
+- Replaying the 18:40 mark through a fresh pipeline with the same config (digest
+  `3e7d7efd42`) cut about as much: 27% of those moments by more than 6 dB, against
+  30% live (17% and 19% by more than 15 dB). An hour-old canceller is not why the
+  restart helped.
+
+So what the call heard is not in `cleaned.wav`, and a fresh canceller changes nothing
+measurable, yet the restart helped. A restart also rebuilds the combined device and
+the path into BlackHole, and nothing records what Discord actually reads from
+BlackHole. That is the main suspect, not proven: what was playing may also have
+changed around the restart.
+
+**The session started right after a wake.** The Mac woke from sleep at 17:36:20;
+Discord opened and the session started 12 s later, so the combined device was built
+moments after the wake. The 18:40 session was not started after a wake. One case: it
+fits a cause tied to the wake as well as one that builds up over an hour of running.
+
+**Two false alarms of "Voice being cut"** (17:36:44 and 18:09:29, both with the
+speakers silent). The microphone carried a strong rumble under 100 Hz, 20 to 30 dB over
+the speech bands, and the module took it out, as it should. From 100 Hz to 8 kHz the
+output was within 0.5 dB of the microphone in both clips. The rule compares whole
+levels, so the rumble counted as voice cut. It should compare the bands that carry
+the voice (above 100 Hz). Not changed yet.
+
+**What would settle it.** If it happens again: note how long the session had run and
+whether the Mac had just woken (after a wake the live tool starts a new session folder,
+so the folder's time shows it), mark it, and before restarting record a few seconds
+of what BlackHole carries next to the live output. If those two differ, the break is
+after the pipeline. Recording BlackHole records the user's voice, so it needs their
+go-ahead each time. Long sessions with no wake, and sessions started just after a wake,
+will show which of the two it follows.
+
 ## Decisions
 
 1. **The canceller is WebRTC's**, through the `livekit` Python package
