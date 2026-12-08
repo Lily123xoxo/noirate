@@ -481,12 +481,48 @@ and a restart clears it. When it started in those 55 minutes is not known; `noir
 filled in silence at 18:41:47, 19:05:06 and 19:29:10 (5 times in that second), and
 whether one of those set it off is not known either.
 
-A lead, not checked: 160 ms is 7680 frames, the least common multiple of 480
-(`noirate-io`'s block) and 512. If the recorder read BlackHole in 512-frame cycles
-(its buffer size was not checked), the holes repeat where the reader's cycles and the
-writer's line up, which would point at where in BlackHole's buffer the writes land
-rather than at blocks going missing. Discord reads with its own buffer size, so the
-pattern it hears may differ. Not fixed yet.
+**What BlackHole does when a read gets ahead of the writes.** From BlackHole 0.7.1's
+source (`BlackHole/BlackHole.c`, `BlackHole_DoIOOperation`; 0.7.2 changes only a build
+setting): every write records where it ended (`lastOutputSampleTime`). A read whose
+block reaches past that point gets the whole block as zeros, and the first such read
+after a write also clears BlackHole's entire buffer, so audio written but not yet read
+is lost to every reader, Discord included. BlackHole reports 0 latency and 0 safety
+offset, so nothing holds readers back from the writes: if the writes land even slightly
+late against where readers read, some reads overshoot. Reads and writes in different
+block sizes would make that happen at a fixed spacing that repeats, as measured. The
+sizes were not checked: `noirate-io` does not set its combined device's buffer size, the
+recorder's was not read, and holes of 5 to 7 ms are shorter than a default 512-frame
+block. The other way to get exact zeros there is the combined device writing them
+(its resampler for BlackHole), which nothing above rules out. Late writes fit the
+source; neither is proven.
+
+Why the writes would land later after an hour is not proven either. `noirate-io` does not
+write to BlackHole directly: it writes through the combined device, which runs on the
+microphone's clock and resamples onto BlackHole's (drift compensation). The microphone
+and speakers share one clock domain; BlackHole declares none (domain 0) and runs on the
+Mac's host clock. If the drift compensation lets the write position slide against
+BlackHole's own time, the margin shrinks over a session until reads overshoot, and a
+restart rebuilds the combined device and the margin. The rates could not be measured
+from outside: Core Audio gives a device's current time only to a process running audio
+on it, and an extra reader on BlackHole can itself set off the clearing above.
+
+**Ways out, none chosen yet.**
+
+- Play to BlackHole with its own IO procedure on BlackHole's clock, outside the
+  combined device, with a small buffer between the two clocks. Apps that play into
+  BlackHole directly are its ordinary use.
+- Make BlackHole the combined device's main sub-device, so its clock drives the
+  aggregate, and drift-compensate the microphone and the tap instead.
+- Build BlackHole with a non-zero `kLatency_Frame_Size` (a documented build option),
+  which gives readers a margin. This means building third-party source.
+- The maintainer's idea: Noirate's own virtual microphone (an Audio Server plug-in)
+  if BlackHole cannot be fixed or patched. It would keep a margin and never clear the
+  whole buffer, but it has to be installed with admin rights in
+  `/Library/Audio/Plug-Ins/HAL`, which changes installing on another Mac.
+
+Logging from inside `noirate-io` (its IO timestamps, BlackHole's time and processor
+overloads, and holes in the BlackHole input stream the combined device already
+delivers) would show when the margin goes and whether it slides or jumps.
 
 ## Decisions
 
