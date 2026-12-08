@@ -607,6 +607,47 @@ the combined device's callback itself came late; a play callback much less than 
 the one before means the play side bunched up. The minute line shows slow round trips that
 did not empty the bridge. Line the times up with `pmset -g log` and `log show`.
 
+**First run with the round-trip logging (2026-12-08, session `2026-12-08_231357_live`, the
+first 27 minutes).** The bridge ran empty twice, one callback of silence each, and both
+times the time was lost inside Python's cleaning of one block:
+
+- **23:15:23.813.** The two blocks captured 15.3 ms before it took 20.5 and 21.1 ms through
+  Python (the second waited behind the first); the stretches before and after Python were
+  normal. That second, Python's `slowest_ms` (the time `Pipeline.process` took for one
+  block, normally about 1 ms) was 14.6 ms, `outside_pipeline_max_ms` 2.6 ms, no garbage
+  collection, no saving, watcher 1.3 ms. The speaker feed was silent (-120 dBFS) and the
+  microphone quiet (-57 dBFS), so the canceller had little to do. The block captured
+  4.7 ms before it took 12.3 ms to be written, the longest of the session; at most two
+  blocks (11.5 KB) were waiting in the pipe, which fits even its smallest buffer (16 KB),
+  so a full pipe should not explain it. Both programs late at once hints that the Mac
+  paused them, but it is one event.
+- **23:22:14.053.** The two blocks captured 13.2 ms before it took 11.4 and 12.3 ms through
+  Python; `slowest_ms` 11.1 ms, `loop_max_ms` 23.3 ms, no garbage collection, no saving,
+  `outside_pipeline_max_ms` 0.7 ms. Music was playing, and the watcher was at its usual
+  26 ms a second for that (on its own thread). Nothing else was late.
+
+A third slow block (10.6 ms at 23:30:20) did not empty it. `pmset -g log` shows no sleep or
+wake. Writes landed 10.3 to 10.5 ms ahead of BlackHole's clock in every minute; no gaps in
+the play device's timing, nothing dropped, nothing replaced with silence. The smallest
+spare before running empty in a minute ranged from 4.0 to 16.9 ms, so a block about 12 ms
+late can empty it. These slow blocks are the ones noted as "slow blocks of 5 to 17 ms
+every few minutes" since the start; they come with and without music, at no regular
+interval. In the first run's 8 run-empties Python stayed under 2.3 ms a block, so those
+lost their time somewhere else (unmeasured then); a pause of a whole program or of the
+Mac would explain both.
+
+**Why only sometimes is not known.** `Pipeline.process` does the same work for every block
+in the standard profile: numpy steps on arrays of a fixed size and two calls into WebRTC's
+canceller through LiveKit's library (each a request through its FFI layer). Either the
+canceller sometimes does more inside, or the thread was not running for part of the block
+(macOS gave the CPU to something else). **Next step, agreed with the maintainer
+(2026-12-08), logging only:** time each block's `Pipeline.process` with the CPU time its
+thread used (`time.thread_time`) as well as the clock (`perf_counter`), and add both for
+the slowest block of each second to `metrics.jsonl`. CPU time far below the clock means the
+thread was off the CPU. CPU time close to the clock means it was running the whole time:
+either more work, or running slowly (a slower core or a lower clock speed), which this
+alone does not separate.
+
 ## Decisions
 
 1. **The canceller is WebRTC's**, through the `livekit` Python package
