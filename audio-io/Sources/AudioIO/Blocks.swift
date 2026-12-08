@@ -45,18 +45,22 @@ public final class CaptureReblocker: @unchecked Sendable {
     private var filled = 0
     /// Whole blocks dropped because the ring was full.
     public let droppedBlocks = Atomic<Int>(0)
+    /// Where each block put in the ring is noted, with the time given to `append` (for the log).
+    public let times: BlockTimes?
 
-    public init(ring: FloatRing, blockFrames: Int, channels: Int) {
+    public init(ring: FloatRing, blockFrames: Int, channels: Int, times: BlockTimes? = nil) {
         self.ring = ring
         blockSamples = blockFrames * channels
         staging = .allocate(capacity: blockSamples)
         staging.initialize(repeating: 0, count: blockSamples)
+        self.times = times
     }
 
     deinit { staging.deallocate() }
 
-    /// Adds interleaved samples; `count` must be a whole number of frames.
-    public func append(_ samples: UnsafePointer<Float>, count: Int) {
+    /// Adds interleaved samples; `count` must be a whole number of frames. `now` is the host time
+    /// the callback began, noted in `times` for every block this completes.
+    public func append(_ samples: UnsafePointer<Float>, count: Int, now: UInt64 = 0) {
         var offset = 0
         while offset < count {
             let take = min(blockSamples - filled, count - offset)
@@ -64,7 +68,9 @@ public final class CaptureReblocker: @unchecked Sendable {
             filled += take
             offset += take
             if filled == blockSamples {
-                if !ring.write(staging, count: blockSamples) {
+                if ring.write(staging, count: blockSamples) {
+                    times?.recordCaptured(at: now)
+                } else {
                     droppedBlocks.wrappingAdd(1, ordering: .relaxed)
                 }
                 filled = 0

@@ -3,16 +3,18 @@ when the pipeline fails, the rolling buffer saved by `mark`, recording, the pid 
 and `run` wired up with its signals. Every file goes to a temporary folder."""
 
 import fcntl
+import gc
 import json
 import os
 import signal
+import time
 from pathlib import Path
 
 import numpy as np
 import pytest
 from fakes import FakeClock, FakePipeline, FakeStream, numbered_block
 
-from noirate import helper, live, takes
+from noirate import helper, live, storage, takes, watch
 from noirate.audio import BLOCK, RATE, read_wav
 from noirate.config import Config
 from noirate.live import Controls, Rolling, Session, Snapshot, serve
@@ -105,6 +107,13 @@ def test_one_metrics_line_per_second(tmp_path: Path) -> None:
         "noirate_io_gaps",
         "mic_silent",
         "capped_from_dbfs",
+        "read_wait_max_ms",
+        "loop_max_ms",
+        "outside_pipeline_max_ms",
+        "gc_collections",
+        "gc_max_ms",
+        "watcher_ms",
+        "saving_ms",
     }
     # A sine of amplitude 0.1 is -23.0 dBFS; doubled, -17.0; halved, -29.0.
     assert first["mic_dbfs"] == pytest.approx(-23.0, abs=0.1)
@@ -146,6 +155,137 @@ def test_metrics_count_a_silent_microphone_and_input_gaps(tmp_path: Path) -> Non
     lines = metrics(session)
     assert [line["mic_silent"] for line in lines] == [0, 16, 0]
     assert [line["noirate_io_gaps"] for line in lines] == [0, 2, 0]
+
+
+class SlowWatcher(watch.Watcher):
+    """Takes 20 ms to check the first second, on the watcher's thread. No leak check."""
+
+    def check_second(self, second: watch.Second) -> list[watch.Event]:
+        if second.elapsed_s == 1.0:
+            time.sleep(0.02)
+        return []
+
+    def check_leak(self, elapsed_s, mic, reference, cleaned) -> list[watch.Event]:
+        return []
+
+
+def test_metrics_say_where_the_loop_time_went(tmp_path: Path) -> None:
+    """Each second also says where the loop's time went besides the pipeline, so a cleaned
+    block that reached noirate-io late can be put down to waiting for the block, the loop's
+    own work, a garbage collection or another thread."""
+    session = make_session(tmp_path, watcher=SlowWatcher())
+    clock = FakeClock()
+
+    def before(i: int) -> None:
+        if i == 150:
+            time.sleep(0.1)  # the block comes late: the loop waits for it
+
+    class SlowToPlay(FakeStream):
+        def play(self, cleaned: np.ndarray) -> None:
+            if len(self.played) == 250:
+                time.sleep(0.02)  # handing the cleaned block over is slow
+            super().play(cleaned)
+
+    class Collecting(FakePipeline):
+        def process(self, mic: np.ndarray, reference: np.ndarray) -> np.ndarray:
+            if self.calls == 50:
+                gc.collect()
+            return super().process(mic, reference)
+
+    stream = SlowToPlay(numbered(350), clock=clock, before=before)
+    serve(stream, Collecting(), session, clock=clock)
+
+    lines = metrics(session)
+    assert lines[0]["gc_collections"] >= 1 and lines[0]["gc_max_ms"] > 0
+    assert lines[1]["read_wait_max_ms"] >= 100 and lines[1]["loop_max_ms"] >= 100
+    assert lines[1]["watcher_ms"] >= 20, "the first second was checked while the loop waited"
+    assert lines[2]["outside_pipeline_max_ms"] >= 20 and lines[2]["loop_max_ms"] >= 20
+    assert lines[2]["read_wait_max_ms"] < 100
+    assert [line["saving_ms"] for line in lines] == [0, 0, 0, 0]
+    assert gc.callbacks.count(None) == 0 and not any(
+        isinstance(callback, live.Collections) for callback in gc.callbacks
+    ), "the collection timer is taken out again"
+
+
+def test_metrics_count_the_time_saving_problem_takes(tmp_path: Path, clips_on) -> None:
+    session = make_session(tmp_path)
+    controls = Controls()
+
+    def before(i: int) -> None:
+        if i == 30:
+            controls.mark()
+        if i == 150:
+            time.sleep(0.3)  # the take is written meanwhile, on its own thread
+
+    clock = FakeClock()
+    stream = FakeStream(numbered(250), clock=clock, before=before)
+    summary = serve(stream, FakePipeline(), session, controls, clock=clock)
+    assert len(summary.problem_takes) == 1
+    assert metrics(session)[1]["saving_ms"] > 0
+
+
+def made_up_session(sessions: Path, name: str, size: int) -> Path:
+    """A session folder as the live tool leaves it: metrics.jsonl of `size` bytes."""
+    folder = sessions / name
+    folder.mkdir(parents=True)
+    (folder / live.METRICS_FILE).write_bytes(b"x" * size)
+    return folder
+
+
+def test_the_data_folder_is_cleaned_up_at_the_start_and_every_hour(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture
+) -> None:
+    """At the start of a session and then every CLEAN_UP_EVERY_SECONDS (an hour; a second
+    here) the data folder is cleaned up, off the loop: here the oldest session folders go
+    until all of them fit their cap, never the running one."""
+    monkeypatch.setattr(live, "CLEAN_UP_EVERY_SECONDS", 1.0)
+    monkeypatch.setattr(storage, "SESSIONS_CAP_BYTES", 650_000)
+    data = tmp_path / "data"
+    sessions = data / "sessions"
+    oldest = made_up_session(sessions, "2026-12-01_090000_live", 100_000)
+    older = made_up_session(sessions, "2026-12-02_090000_dry-run", 100_000)
+    running = made_up_session(sessions, "2026-12-09_090000_live", 500_000)
+    later: list[Path] = []
+
+    def before(i: int) -> None:
+        if i == 150:  # an old session folder turns up while this one runs
+            later.append(made_up_session(sessions, "2026-11-30_090000_live", 100_000))
+            time.sleep(0.2)  # a clean-up still running is not started again: let it finish
+
+    session = make_session(tmp_path, folder=running, clean_data=data)
+    clock = FakeClock()
+    stream = FakeStream(numbered(350), clock=clock, before=before)
+    serve(stream, FakePipeline(), session, clock=clock)
+
+    assert not oldest.exists() and not later[0].exists()
+    assert older.exists() and running.exists()
+    said = capsys.readouterr().err
+    for gone in (oldest, later[0]):
+        assert (
+            f"Deleted the old session folder {gone} to keep session folders under their cap."
+            in said
+        )
+
+
+def test_the_data_folder_is_not_cleaned_up_unless_asked(tmp_path: Path) -> None:
+    old = made_up_session(tmp_path / "sessions", "2026-12-01_090000_live", 1000)
+    serve(FakeStream(numbered(20)), FakePipeline(), make_session(tmp_path), clock=FakeClock())
+    assert old.exists()
+
+
+def test_run_cleans_up_the_data_folder(monkeypatch: pytest.MonkeyPatch) -> None:
+    seen = []
+
+    def fake_serve(stream, pipeline, session, controls):
+        seen.append(session.clean_data)
+        controls.stop_requested = True
+        return live.Summary(folder=session.folder)
+
+    monkeypatch.setattr(live, "find_blackhole", lambda: ("uid", "BlackHole 2ch"))
+    monkeypatch.setattr(live, "_open_when_ready", lambda *args: FakeStream([]))
+    monkeypatch.setattr(live, "serve", fake_serve)
+    live.run(Config())
+    assert seen == [storage.DATA]  # a temporary folder in tests (conftest)
 
 
 def test_session_take_records_config_and_version(tmp_path: Path) -> None:

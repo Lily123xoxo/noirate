@@ -22,7 +22,8 @@ public final class BlockPump: @unchecked Sendable {
     private let captureScratch: UnsafeMutablePointer<Float>
     private var expectedSampleTime = -1.0
 
-    public init(inputLayout: StreamLayout, captureRing: FloatRing) throws {
+    /// - Parameter times: notes when each block goes into the capture ring, for the log.
+    public init(inputLayout: StreamLayout, captureRing: FloatRing, times: BlockTimes? = nil) throws {
         guard let mic = inputLayout.first(of: .microphone) else {
             throw NoirateIOError("The microphone has no input streams. Choose another microphone.")
         }
@@ -32,24 +33,26 @@ public final class BlockPump: @unchecked Sendable {
         micStream = mic.streamIndex
         tapStream = tap.streamIndex
         capture = CaptureReblocker(
-            ring: captureRing, blockFrames: BlockFormat.frames, channels: Self.channels)
+            ring: captureRing, blockFrames: BlockFormat.frames, channels: Self.channels,
+            times: times)
         captureScratch = .allocate(capacity: Self.chunkFrames * Self.channels)
     }
 
     deinit { captureScratch.deallocate() }
 
-    /// Called on the audio IO thread.
+    /// Called on the audio IO thread. `now` is the host time the callback began (for the log).
     public func process(
         input: UnsafePointer<AudioBufferList>?, inputTime: UnsafePointer<AudioTimeStamp>?,
-        output: UnsafeMutablePointer<AudioBufferList>?
+        output: UnsafeMutablePointer<AudioBufferList>?, now: UInt64 = 0
     ) {
         callbacks.wrappingAdd(1, ordering: .relaxed)
-        if let input { processInput(input, inputTime) }
+        if let input { processInput(input, inputTime, now) }
         if let output { silence(output) }
     }
 
     private func processInput(
-        _ input: UnsafePointer<AudioBufferList>, _ time: UnsafePointer<AudioTimeStamp>?
+        _ input: UnsafePointer<AudioBufferList>, _ time: UnsafePointer<AudioTimeStamp>?,
+        _ now: UInt64
     ) {
         let buffers = UnsafeMutableAudioBufferListPointer(UnsafeMutablePointer(mutating: input))
         guard micStream < buffers.count else { return }
@@ -95,7 +98,7 @@ public final class BlockPump: @unchecked Sendable {
                     tap: nil, tapStride: 0, frames: count - tapCount,
                     into: captureScratch + tapCount * Self.channels)
             }
-            capture.append(captureScratch, count: count * Self.channels)
+            capture.append(captureScratch, count: count * Self.channels, now: now)
             start += count
         }
     }

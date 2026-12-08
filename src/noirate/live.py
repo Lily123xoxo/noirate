@@ -29,6 +29,7 @@ writes its note as a file in the folder next to it, then sends SIGUSR1. `ask_to_
 """
 
 import fcntl
+import gc
 import json
 import os
 import queue
@@ -51,14 +52,19 @@ from noirate.audio import BLOCK, RATE, SILENCE_DB, to_int16, write_wav
 from noirate.config import Config
 from noirate.pipeline import Pipeline, PipelineStats
 from noirate.record import code_version
-from noirate.takes import CLEANED_FILE, MIC_FILE, REFERENCE_FILE, Take
+from noirate.takes import (
+    CLEANED_FILE,
+    EVENTS_FILE,
+    METRICS_FILE,
+    MIC_FILE,
+    REFERENCE_FILE,
+    Take,
+)
 
 ROLLING_SECONDS = 120
 MARK_SECONDS = 60  # what `mark` saves
 PID_FILE = paths.DATA / "live.pid"  # in data/, or in NOIRATE_DATA
 
-METRICS_FILE = "metrics.jsonl"
-EVENTS_FILE = "events.jsonl"
 SNAPSHOT_CHUNK = RATE  # frames of the rolling buffer copied per block while saving a take
 
 # When the sound devices stop delivering sound (the Mac sleeps, a device changes), `run`
@@ -66,6 +72,9 @@ SNAPSHOT_CHUNK = RATE  # frames of the rolling buffer copied per block while sav
 RETRY_SECONDS = 2.0  # between tries
 STILL_WAITING_SECONDS = 60.0  # at most one "still waiting" sentence this often
 PAUSE_STEP_SECONDS = 0.25  # a wait is slept in steps this long, so a stop is quick
+# The data folder is cleaned up (`storage.clean_up`) at the start of each session and this
+# often while it runs.
+CLEAN_UP_EVERY_SECONDS = 3600.0
 
 INSTALL_BLACKHOLE = (
     "BlackHole is not installed, so there is nowhere to send the cleaned sound. Run "
@@ -147,6 +156,30 @@ class Processor(Protocol):
 
     @property
     def stats(self) -> PipelineStats: ...
+
+
+class Collections:
+    """Python's garbage collections, timed through `gc.callbacks`. A collection holds every
+    Python thread, the loop's included, wherever it was started, so each is a pause the
+    loop may have sat through. Taken once a second by `take`; the callback only appends."""
+
+    def __init__(self) -> None:
+        self._started: float | None = None
+        self._done: list[float] = []  # milliseconds, since the last `take`
+
+    def __call__(self, phase: str, info: dict) -> None:
+        if phase == "start":
+            self._started = time.perf_counter()
+        elif self._started is not None:
+            self._done.append((time.perf_counter() - self._started) * 1000)
+            self._started = None
+
+    def take(self) -> tuple[int, float]:
+        """How many collections finished since the last call, and the longest in ms."""
+        # Swapped, not cleared: a collection set off while the new list is made still lands
+        # in the old one, which is read after.
+        done, self._done = self._done, []
+        return len(done), max(done, default=0.0)
 
 
 class Rolling:
@@ -326,6 +359,9 @@ class Session:
     played_to: str = ""  # device name, for take.json's note
     created: str = field(default_factory=_now)
     watcher: watch.Watcher | None = None  # None: a new `watch.Watcher`
+    # The data folder to clean up (`storage.clean_up`) at the start and every
+    # CLEAN_UP_EVERY_SECONDS, with this session as the running one. None: not cleaned.
+    clean_data: Path | None = None
 
     @property
     def problem_corpus(self) -> Path:
@@ -418,6 +454,8 @@ class Watching:
         self._checked = -1  # frame up to which every second has been checked
         self._closed = False
         self._condition = threading.Condition()
+        self._busy_ms = 0.0  # time spent checking since the last `busy`
+        self._busy_lock = threading.Lock()
         self.clips: queue.SimpleQueue[Found] = queue.SimpleQueue()
         # Line-buffered, like metrics.jsonl. Made at the start, so a session with an empty
         # file is one that was watched and had nothing caught.
@@ -438,14 +476,15 @@ class Watching:
 
     def _run(self) -> None:
         while (item := self._queue.get()) is not None:
-            time, second, frame, sound = item
+            when, second, frame, sound = item
+            began = time.perf_counter()
             try:
                 events = self._watcher.check_second(second)
                 if sound is not None:
                     events += self._watcher.check_leak(second.elapsed_s, *sound)
                 for event in events:
                     started = self._clips and self._watcher.clip_due(event)
-                    found = Found(event, time, frame, started)
+                    found = Found(event, when, frame, started)
                     self._file.write(json.dumps(found.line()) + "\n")
                     with self._condition:
                         self._found.append(found)
@@ -453,9 +492,18 @@ class Watching:
                         self.clips.put(found)
             except Exception as error:  # noqa: BLE001 - watching must never stop the call
                 _say(f"The problem watcher skipped a second because a check failed: {error!r}")
+            with self._busy_lock:
+                self._busy_ms += (time.perf_counter() - began) * 1000
             with self._condition:
                 self._checked = frame
                 self._condition.notify_all()
+
+    def busy(self) -> float:
+        """Milliseconds the watcher spent checking, on its own thread, since the last call.
+        It shares the interpreter with the loop, so this is time the loop may have waited."""
+        with self._busy_lock:
+            busy, self._busy_ms = self._busy_ms, 0.0
+        return busy
 
     def found(self) -> list[Found]:
         """Every detection so far, oldest first."""
@@ -579,6 +627,15 @@ def serve(
     With `session.save_clips` False none of that happens: detections are logged with
     `started_clip` false, a mark saves nothing and says so, and the buffer holds only
     the last leak window, which the leak check reads.
+
+    Each second's line also says where the loop's time went outside the pipeline: the
+    longest wait for a block, the longest whole pass of the loop, the longest time spent
+    on anything but waiting and the pipeline, garbage collections, and the time the
+    watcher and saving problem takes took on their own threads. See "What a live session
+    leaves behind" in DESIGN.md.
+
+    With `session.clean_data` set, that data folder is cleaned up (`storage.clean_up`) on
+    a thread of its own at the start and every CLEAN_UP_EVERY_SECONDS.
     """
     controls = controls or Controls()
     folder = session.folder
@@ -596,7 +653,18 @@ def serve(
     leak_frames = round(watch.LEAK_WINDOW_SECONDS * RATE)
     cap_lock = threading.Lock()  # one save at a time decides what to delete
 
+    saving_ms: list[float] = []  # how long each save took, since the last metrics line
+    saving_lock = threading.Lock()
+
     def save(done: Snapshot) -> None:
+        began = time.perf_counter()
+        try:
+            save_take(done)
+        finally:
+            with saving_lock:
+                saving_ms.append((time.perf_counter() - began) * 1000)
+
+    def save_take(done: Snapshot) -> None:
         events = [found.in_take(done.first) for found in watching.between(done.first, done.end)]
         try:
             saved = _save_problem(done, session, events)
@@ -612,13 +680,33 @@ def serve(
         except Exception as error:  # noqa: BLE001 - as above
             _say(f"Could not check the space problem takes use: {error}")
             return
-        for old in deleted:
-            _say(f"Deleted the old problem take {old} to keep problem takes under their cap.")
+        for removed in deleted:
+            _say(storage.said(removed, "problem take", "problem takes"))
 
     def hand_off(done: Snapshot) -> None:
         thread = threading.Thread(target=save, args=(done,), name="save problem take")
         thread.start()
         savers.append(thread)
+
+    def clean_up(data: Path) -> None:
+        try:
+            with cap_lock:  # a save may be deciding what to delete too
+                sentences = storage.clean_up(data, running=folder)
+        except Exception as error:  # noqa: BLE001 - a full disk must not stop the call
+            _say(f"Could not clean up {data}: {error}")
+            return
+        for sentence in sentences:
+            _say(sentence)
+
+    cleaners: list[threading.Thread] = []
+
+    def start_clean_up() -> None:
+        """Starts cleaning up the data folder on its own thread, unless that already runs."""
+        if session.clean_data is None or any(thread.is_alive() for thread in cleaners):
+            return
+        thread = threading.Thread(target=clean_up, args=(session.clean_data,), name="clean up")
+        thread.start()
+        cleaners.append(thread)
 
     def clip(found: Found) -> Snapshot:
         return Snapshot(
@@ -635,6 +723,9 @@ def serve(
     mic_sq = ref_sq = out_sq = 0.0
     second_blocks = second_silenced = second_mic_silent = 0
     second_slowest = second_peak = second_mic_peak = 0.0
+    # Where the loop's time goes outside the pipeline, per second (all in ms).
+    second_wait = second_loop = second_outside = 0.0
+    collections = Collections()
     caps_before = stats.cap_triggers
     stats.capped_loudest = 0.0
     drops_before = getattr(stream, "capture_drops", 0)
@@ -646,6 +737,7 @@ def serve(
 
     started = clock()
     tick = started
+    cleaned_at = started
     # Line-buffered, so each second's line is on disk even if the process dies.
     metrics: IO[str] = open(folder / METRICS_FILE, "a", buffering=1)  # noqa: SIM115 - closed in finally
     watching = Watching(
@@ -658,13 +750,17 @@ def serve(
     def write_metrics(now: float) -> None:
         nonlocal mic_sq, ref_sq, out_sq, second_blocks, second_silenced, second_slowest
         nonlocal second_peak, second_mic_peak, caps_before, drops_before, fills_before, last_error
-        nonlocal second_mic_silent, gaps_before
+        nonlocal second_mic_silent, gaps_before, second_wait, second_loop, second_outside
         caps = stats.cap_triggers
         drops = getattr(stream, "capture_drops", 0)
         fills = getattr(stream, "play_fills", 0)
         gaps = getattr(stream, "input_gaps", 0)
         capped = stats.capped_loudest
         stats.capped_loudest = 0.0
+        gc_count, gc_longest = collections.take()
+        with saving_lock:
+            saved_ms = sum(saving_ms)
+            saving_ms.clear()
         line = {
             "time": _now(),
             "elapsed_s": round(now - started, 3),
@@ -682,6 +778,13 @@ def serve(
             "noirate_io_gaps": gaps - gaps_before,
             "mic_silent": second_mic_silent,
             "capped_from_dbfs": _dbfs(capped, 1) if caps > caps_before else SILENCE_DB,
+            "read_wait_max_ms": round(second_wait, 3),
+            "loop_max_ms": round(second_loop, 3),
+            "outside_pipeline_max_ms": round(second_outside, 3),
+            "gc_collections": gc_count,
+            "gc_max_ms": round(gc_longest, 3),
+            "watcher_ms": round(watching.busy(), 3),
+            "saving_ms": round(saved_ms, 3),
         }
         metrics.write(json.dumps(line) + "\n")
         second = watch.Second(**{name: line[name] for name in watch.Second.__dataclass_fields__})
@@ -696,11 +799,16 @@ def serve(
         mic_sq = ref_sq = out_sq = 0.0
         second_blocks = second_silenced = second_mic_silent = 0
         second_slowest = second_peak = second_mic_peak = 0.0
+        second_wait = second_loop = second_outside = 0.0
         caps_before, drops_before, fills_before, gaps_before = caps, drops, fills, gaps
 
+    gc.callbacks.append(collections)
     try:
+        start_clean_up()
+        ready = time.perf_counter()  # when the loop last asked for a block
         for mic, reference in stream.blocks():
             begun = time.perf_counter()
+            second_wait = max(second_wait, (begun - ready) * 1000)
             try:
                 cleaned = pipeline.process(mic, reference)
                 if not _valid(cleaned):
@@ -758,11 +866,21 @@ def serve(
             if now - tick >= 1.0:
                 write_metrics(now)
                 tick = now
+            if now - cleaned_at >= CLEAN_UP_EVERY_SECONDS:
+                start_clean_up()
+                cleaned_at = now
             if controls.stop_requested:
                 break
+            # A pass's times count in the line written after it ends, so the time a line
+            # takes to write is in the next one.
+            done = time.perf_counter()
+            second_loop = max(second_loop, (done - ready) * 1000)
+            second_outside = max(second_outside, (done - begun) * 1000 - took_ms)
+            ready = done
     except helper.DevicesUnavailable:
         summary.devices_stopped = True  # `run` waits for them and starts a new session
     finally:
+        gc.callbacks.remove(collections)  # what it counted is still read below
         ended = clock()
         if second_blocks:
             write_metrics(ended)
@@ -785,7 +903,7 @@ def serve(
             hand_off(waiting)
         if recorder is not None:
             recorder.close()
-        for thread in savers:
+        for thread in savers + cleaners:
             thread.join()
         _write_session_take(session)
     return summary
@@ -1162,6 +1280,7 @@ def run(
                         save_clips=save_clips,
                         played_to=name,
                         profile=profile,
+                        clean_data=storage.DATA,
                     )
                     if dry_run:
                         _say("Dry run: capturing and cleaning, playing nowhere.")

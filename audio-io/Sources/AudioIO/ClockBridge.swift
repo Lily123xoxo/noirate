@@ -283,6 +283,12 @@ public final class ClockBridge: @unchecked Sendable {
     public let deviationPPB = Atomic<Int>(0)
     public let heldFrames = Atomic<Int>(0)
     public let leastSpare = Atomic<Int>(Int.max)
+    /// Each time it ran empty while playing, what the play callback saw (`EmptyMoment`), for
+    /// the log. Callbacks of silence while waiting for the target again are not in it.
+    public let emptyLog = StampLog(capacity: 64, fields: EmptyMoment.Field.count)
+    /// For `emptyLog`: when the previous play callback began and what was queued then.
+    private var previousCallback: UInt64 = 0
+    private var previousQueued = 0.0
 
     /// The target for the measure. A play callback must find its whole callback's input plus
     /// the kernel's look-ahead; the newest block can be up to one capture callback old; whole
@@ -353,6 +359,12 @@ public final class ClockBridge: @unchecked Sendable {
     /// Fills `frames` mono samples (at most `maxRenderFrames`). `now` is the host time.
     public func render(into out: UnsafeMutablePointer<Float>, frames: Int, now: UInt64) {
         guard frames > 0 else { return }
+        // For the log only: what was queued as this callback began, kept for the next one.
+        let queuedAtStart = queued
+        defer {
+            previousCallback = now
+            previousQueued = queuedAtStart
+        }
         var measure = currentMeasure(now: now)
         if !playing {
             if measure < targetFrames {
@@ -386,8 +398,20 @@ public final class ClockBridge: @unchecked Sendable {
             underruns.wrappingAdd(1, ordering: .relaxed)
             playing = false
             resampler.reset()
+            recordEmpty(now: now, queued: queuedAtStart, frames: frames)
         }
         deviationPPB.store(Int((controller.deviation * 1e9).rounded()), ordering: .relaxed)
         heldFrames.store(Int(controller.smoothed.rounded()), ordering: .relaxed)
+    }
+
+    /// Notes a run-empty in `emptyLog`: atomic stores only, safe in the IO callback.
+    private func recordEmpty(now: UInt64, queued: Double, frames: Int) {
+        emptyLog.set(EmptyMoment.Field.at, now)
+        emptyLog.set(EmptyMoment.Field.queued, UInt64(max(0, queued.rounded())))
+        emptyLog.set(EmptyMoment.Field.frames, UInt64(max(0, frames)))
+        emptyLog.set(EmptyMoment.Field.previousAt, previousCallback)
+        emptyLog.set(EmptyMoment.Field.previousQueued, UInt64(max(0, previousQueued.rounded())))
+        emptyLog.set(EmptyMoment.Field.lastArrival, lastArrival.load(ordering: .relaxed))
+        emptyLog.publish()
     }
 }

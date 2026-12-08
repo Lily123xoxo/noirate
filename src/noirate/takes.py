@@ -44,6 +44,9 @@ TAKE_FILE = "take.json"
 MIC_FILE = "mic.wav"
 REFERENCE_FILE = "reference.wav"
 CLEANED_FILE = "cleaned.wav"
+# A live session's folder also holds these, both made as the session starts.
+METRICS_FILE = "metrics.jsonl"
+EVENTS_FILE = "events.jsonl"
 
 
 @dataclass(frozen=True)

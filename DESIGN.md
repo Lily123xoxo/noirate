@@ -584,6 +584,29 @@ under 2.3 ms a block every time and none inside the recording. The old path fill
 callbacks in 64 minutes, so the bridge runs empty more often than the old play queue did,
 and each time costs more. The round-trip logging above is the next step.
 
+**Round-trip logging added (2026-12-08); nothing about the sound changed.** `noirate-io` now
+notes, in host time, when each block's capture callback began, when the writer had the block
+all on standard output, when its cleaned block was all back, and when that was pushed into
+the bridge (`BlockTimes`, the last 10 s, atomics only in the IO callbacks). Blocks pair by
+order: Python writes exactly one cleaned block for each block it reads, in order (silence if
+cleaning fails), and a block dropped on the capture side never reaches the writer. Each time
+the bridge runs empty, the play callback notes what was queued then and one callback before,
+and about a second later `noirate-io` describes it in a few lines with the time of day (see
+"What the log shows" under "Between the two clocks"). Python's `metrics.jsonl` now also
+says, per second, how long the loop waited for a block, its longest whole pass, its longest
+time outside waiting and the pipeline, garbage collections, and the time the watcher and
+saving took on their own threads. **What to look for after the next run-empty:** in the
+lines listed one by one, which stretch grew for the blocks captured just before it. "to
+written" growing means `noirate-io`'s writer (it polls the capture ring every 2 ms, and waits
+when the pipe to Python is full); "through Python" growing, with Python's `read_wait_max_ms`
+or `loop_max_ms` for that second also long, means Python got the block late or was busy
+(compare `outside_pipeline_max_ms`, `gc_max_ms`, `watcher_ms`, `saving_ms`); "through Python"
+growing while all of Python's numbers stay small means the time went in the pipes or in a
+thread waking up late on either side. Blocks captured further apart than about 10.7 ms mean
+the combined device's callback itself came late; a play callback much less than 10.7 ms after
+the one before means the play side bunched up. The minute line shows slow round trips that
+did not empty the bridge. Line the times up with `pmset -g log` and `log show`.
+
 ## Decisions
 
 1. **The canceller is WebRTC's**, through the `livekit` Python package
@@ -651,7 +674,7 @@ and each time costs more. The round-trip logging above is the next step.
 
     Recording everything would be about 1.4 GB an hour, and the speaker feed includes
     the voices of the people on the call. Clips have a hard cap on disk. Details under
-    "Watching for problems".
+    "What the app keeps on disk, and how it is cleaned up".
 
 11. **It starts by itself** (decided 2026-12-07), through a small menu bar app that opens
     at login. Details under "Starting by itself".
@@ -879,6 +902,31 @@ Decided 2026-12-08 with option 2 under "Choppy on a call". `ClockBridge` in
   play device's clock (how far ahead of BlackHole's own time the writes land). In the
   once-a-second problem line, new: "gaps in the play device's timing from Core Audio",
   when its output time stamps skip.
+- **Where each block's time went (since 2026-12-08, logging only).** Right after each
+  minute line, one more: how many blocks came back from Python, the longest round trip
+  through Python with the time of day its block was captured, how many took over 10 ms, and
+  the longest "capture to written" and "back to pushed". After each run-empty, once the
+  blocks around it are back (0.5 to 3 s later, at most three described at once), a few
+  lines: when it happened (time of day, to the millisecond), what the play callback found
+  queued and what the one before found, when the last cleaned block arrived before it and
+  the next after it; the longest and median of each stretch over the 0.5 s before it; then
+  each block captured from 100 ms before to 30 ms after it, one per line. Made-up examples
+  (in the log each line starts with `noirate-io: `):
+
+  ```
+  Blocks in the 60 s to 22:07:00.118: 5622 came back from Python; the longest round trip through Python was 3.9 ms (the block captured at 22:06:12.402), and 0 were over 10 ms; the longest from capture to written was 2.4 ms, and from back to pushed into the clock bridge 0.0 ms.
+  The clock bridge ran empty at 22:06:34.512: the play callback found 7.9 ms queued for a callback of 10.7 ms, and the one 10.7 ms before had found 18.6 ms. The last cleaned block had arrived 32.9 ms before; the next arrived 6.3 ms after.
+  In the 0.5 s before it, 47 blocks were captured: capture to written took at most 2.1 ms (median 0.9), the round trip through Python at most 31.0 ms (median 1.8), back to pushed at most 0.0 ms (median 0.0).
+  Blocks captured from 100 ms before it to 30 ms after, by when they were captured (ms from the run-empty):
+    -36.1 ms: 0.8 ms to written, 1.7 ms through Python, 0.0 ms to pushed (pushed at -33.6 ms)
+    -25.4 ms: 0.9 ms to written, 31.0 ms through Python, 0.0 ms to pushed (pushed at +6.5 ms)
+    -14.7 ms: 1.1 ms to written, 20.1 ms through Python, 0.0 ms to pushed (pushed at +6.5 ms)
+  ```
+
+  "Capture to written" is `noirate-io`'s writer thread (and waiting for room in the pipe);
+  "through Python" is everything from the block being on the pipe to its cleaned block being
+  read back: both pipes, Python's loop, and both threads waking up; "back to pushed" is the
+  reader handing it to the bridge.
 - **How this squares with "no processing in `noirate-io`".** That rule keeps everything
   that shapes the sound in `Pipeline`, so a replay scores exactly what runs live. The
   bridge does not shape the sound: it carries samples from one clock to another, as Core
@@ -892,6 +940,19 @@ Decided 2026-12-08 with option 2 under "Choppy on a call". `ClockBridge` in
   second: levels of the raw microphone, the speaker feed and the cleaned output,
   safety-cap triggers, blocks processed, blocks replaced with silence, the slowest
   block, blocks `noirate-io` dropped) and, when it stops, a `take.json` of kind `session`.
+- Where the loop's time went, in the same line (since 2026-12-08, for "Choppy on a call";
+  `slowest_ms` is only the pipeline). All in ms, the longest in the second unless said:
+  `read_wait_max_ms`, waiting for a block from `noirate-io` (normally up to about 10.7 ms,
+  one capture callback); `loop_max_ms`, a whole pass from asking for a block to asking for
+  the next, everything included; `outside_pipeline_max_ms`, a pass less its wait and its
+  pipeline time: handing the cleaned block to `noirate-io`, the rolling buffer, levels,
+  clips, marks, the metrics line and the watcher hand-off; `gc_collections` and
+  `gc_max_ms`, Python's garbage collections (`gc.callbacks`; one holds every thread, the
+  loop's included, whichever thread set it off); `watcher_ms` and `saving_ms`, the total
+  time the watcher's checks and saving problem takes took on their own threads, finished
+  since the line before (they share the interpreter with the loop, so the loop may have
+  waited for them). A pass's numbers count in the line written after it ends, so the time
+  a line takes to write shows in the next. The watcher does not use these fields.
 - Nothing else, unless `data/settings.json` turns saving sound on (decision 10). With
   it off, the only sound in memory is the last 2 s of microphone, speaker feed and
   cleaned output, for the leak check; `events.jsonl` still lists every detection, each
@@ -953,6 +1014,40 @@ Kinds:
 - `voice`: someone talks, the speakers are silent.
 - `mixed`: both, recorded together, with ranges labelled (quiet until 10 s, and so on).
 - `problem`: saved with `mark` when something sounded wrong live.
+
+### What the app keeps on disk, and how it is cleaned up
+
+Decided 2026-12-08. Everything the app writes by itself is in its data folder (`data/` in
+the repository, `~/Library/Application Support/Noirate` for the standalone app), and is
+listed in `KINDS` in `src/noirate/storage.py` with its rule; a new kind of file means a new
+entry there. `live` applies the rules at the start of each session and once an hour while it
+runs, on a thread of its own (never the audio loop), and says in the log what it deleted.
+
+| What | Where | Rule |
+| --- | --- | --- |
+| Session folders | `sessions/<date>_<time>_live/` (or `_dry-run`) | 200 MB for all together; past that the oldest go first. Never the running session. A session holding a recording (`live --record`) is neither counted nor deleted: the cap is for the logs (about 2 MB an hour), and a recording was asked for. |
+| Problem takes | `corpus/<date>_<time>_problem.../`, with any `replay-<digest>.wav` that `noirate replay` wrote into one | 500 MB for all together; past that the oldest go, clips saved automatically before ones the user marked. Also checked after each save. |
+| Python's compiled files | `python-cache/` (standalone app only) | Deleted once their source is gone (an older or moved copy of the app), or, checked by the app's own Python, when made by another Python version. |
+| Notes left by `mark` | `live-marks/` | Deleted when over a day old (`live` reads each within a second, and all of them as it starts). |
+| The app's log | `app.log` | Kept under 1 MB by the menu bar app itself (`LogTrim` in AppCore). |
+| The pid file | `live.pid` | Removed by `live` as it stops; a stale one is replaced. |
+| Settings | `settings.json` | Never touched. |
+| Other takes | `corpus/` (echo, voice, mixed from `noirate record`) | Never touched. |
+
+**Only what is positively Noirate's is deleted.** A folder counts only if its name matches
+the pattern Noirate gives it and it holds Noirate's marker file (`take.json` in a take,
+`metrics.jsonl` in a session, which is made as the session starts). Inside it, only the
+files Noirate writes there are deleted, by name, the marker last so a clean-up cut short is
+finished next time; the folder goes only if that leaves it empty. A file someone put there
+stays, so does the folder, and the log says which file was left and that it was not made by
+Noirate (once: without its marker the folder is not looked at again). Caps count only
+Noirate's own files, so such a file never makes Noirate delete more of its own. Links are
+never followed, and nothing outside the data folder is deleted.
+
+**No separate manifest.** The folder layout and `take.json` are the record of what is
+Noirate's. A second copy of those facts, a list of files written, could drift from the disk:
+a crash between writing a file and recording it, or files deleted by hand. Revisit if the
+app ever writes outside its data folder.
 
 ## Starting by itself
 
@@ -1218,8 +1313,8 @@ Rules for clips:
   and at most 20 a session; further detections are still logged.
 - Clips are `problem` takes in `data/corpus/`, with the detection in `take.json` and
   the moment labelled.
-- All `problem` takes together may use 500 MB. Past that the oldest are deleted, clips
-  saved automatically before ones the user marked. Takes of other kinds are never deleted.
+- All `problem` takes together may use 500 MB: see "What the app keeps on disk, and how
+  it is cleaned up".
 - `mark` saves the last 60 seconds (only with saving sound on).
 - Checking runs on its own thread, off the audio loop. The leak check costs 22 to 30 ms
   of that thread per window. **To watch:** one dry run with the check running every

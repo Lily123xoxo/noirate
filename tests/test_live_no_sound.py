@@ -112,6 +112,17 @@ def test_a_glitch_is_logged_and_no_sound_is_saved_or_held(
     assert "numbers only" in takes.load(session.folder).note
 
 
+TIMINGS = (
+    "read_wait_max_ms",
+    "loop_max_ms",
+    "outside_pipeline_max_ms",
+    "gc_collections",
+    "gc_max_ms",
+    "watcher_ms",
+    "saving_ms",
+)
+
+
 def test_the_metrics_are_the_same_with_saving_on_or_off(
     tmp_path: Path, settings_file: Path, held: list[live.Rolling]
 ) -> None:
@@ -120,7 +131,9 @@ def test_the_metrics_are_the_same_with_saving_on_or_off(
     on, summary = serve_with_glitches(tmp_path)
 
     def comparable(session) -> list[dict]:
-        drop = {"time", "slowest_ms"}  # the clock and how fast this machine is
+        # The clock, and how fast this machine and its threads are. Saving takes time on
+        # other threads only when it is on.
+        drop = {"time", "slowest_ms", *TIMINGS}
         return [
             {k: v for k, v in m.items() if k not in drop}
             for m in lines_of(session.folder / live.METRICS_FILE)

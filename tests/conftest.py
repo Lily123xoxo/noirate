@@ -1,6 +1,6 @@
 """Shared fixtures: a made-up corpus in a temporary folder, guards that keep every test
-away from the real results/history.jsonl and data/settings.json, and `clips_on` for the
-tests that need saving sound turned on."""
+away from the real results/history.jsonl, data/settings.json and the data folder `live`
+cleans up, and `clips_on` for the tests that need saving sound turned on."""
 
 import json
 from pathlib import Path
@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 from made_up_takes import echo_take, mixed_take, voice_take
 
-from noirate import settings, sweep, takes
+from noirate import settings, storage, sweep, takes
 
 
 @pytest.fixture(autouse=True)
@@ -26,6 +26,14 @@ def settings_file(tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.
     a fresh install."""
     path = tmp_path_factory.mktemp("settings") / "settings.json"
     monkeypatch.setattr(settings, "PATH", path)
+    return path
+
+
+@pytest.fixture(autouse=True)
+def clean_up_elsewhere(tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch):
+    """`live` cleans up an empty temporary folder in every test, never the real data folder."""
+    path = tmp_path_factory.mktemp("data")
+    monkeypatch.setattr(storage, "DATA", path)
     return path
 
 

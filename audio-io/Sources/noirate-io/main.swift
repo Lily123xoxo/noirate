@@ -244,9 +244,12 @@ func runStream(_ options: StreamOptions) -> Never {
 
     // ---- capture ring and the combined device's IO callback
     let captureRing = FloatRing(capacity: BlockFormat.frames * BlockPump.channels * 50)  // 500 ms
+    // When each block is captured, written to Python, back and pushed: for the log only.
+    let blockTimes = BlockTimes()
     let pump: BlockPump
     do {
-        pump = try BlockPump(inputLayout: combined.inputLayout, captureRing: captureRing)
+        pump = try BlockPump(
+            inputLayout: combined.inputLayout, captureRing: captureRing, times: blockTimes)
     } catch {
         fail("\(error)")
     }
@@ -255,7 +258,7 @@ func runStream(_ options: StreamOptions) -> Never {
     var procID: AudioDeviceIOProcID?
     let status = AudioDeviceCreateIOProcIDWithBlock(&procID, combined.aggregateID, nil) {
         _, input, inputTime, output, _ in
-        pump.process(input: input, inputTime: inputTime, output: output)
+        pump.process(input: input, inputTime: inputTime, output: output, now: HostClock.now)
     }
     guard status == noErr, let procID else {
         fail(
@@ -346,6 +349,7 @@ func runStream(_ options: StreamOptions) -> Never {
                     stopper.stop(.stdoutClosed)
                     return
                 }
+                blockTimes.recordWritten(at: HostClock.now)
             } else {
                 usleep(2000)
             }
@@ -374,10 +378,12 @@ func runStream(_ options: StreamOptions) -> Never {
                         return
                     }
                 }
+                let back = HostClock.now
                 // Only full when the play device is not taking blocks at all; drop the newest.
                 if !bridge.push(block, now: HostClock.now) {
                     readerDrops.wrappingAdd(1, ordering: .relaxed)
                 }
+                blockTimes.recordReturned(back: back, pushed: HostClock.now)
             }
         }
         reader.qualityOfService = .userInteractive
@@ -456,6 +462,22 @@ func runStream(_ options: StreamOptions) -> Never {
         return text + "."
     }
 
+    // Where blocks spend their time: each run-empty described, and a line a minute.
+    let timeOfDayFormat = DateFormatter()
+    timeOfDayFormat.locale = Locale(identifier: "en_US_POSIX")
+    timeOfDayFormat.dateFormat = "HH:mm:ss.SSS"
+    func timeOfDay(_ ticks: UInt64) -> String {
+        // Host time stops while the Mac sleeps, but noirate-io stops for a sleep too, so the
+        // time since `ticks` is all awake time and the wall clock can be counted back by it.
+        let ago = Double(ticksBetween(ticks, HostClock.now)) / HostClock.ticksPerSecond
+        return timeOfDayFormat.string(from: Date(timeIntervalSinceNow: -ago))
+    }
+    let roundTrips = playOutput.map {
+        RoundTripWatch(
+            times: blockTimes, empties: $0.bridge.emptyLog,
+            report: RoundTripReport(ticksPerSecond: HostClock.ticksPerSecond, timeOfDay: timeOfDay))
+    }
+
     var reported = Counts()
     var lastCallbacks = 0
     var stalledSeconds = 0
@@ -469,6 +491,7 @@ func runStream(_ options: StreamOptions) -> Never {
             say("In the last second: \(describe(now.since(reported))).")
             reported = now
         }
+        for line in roundTrips?.tick(now: HostClock.now) ?? [] { say(line) }
         let callbacks = pump.callbacks.load(ordering: .relaxed)
         stalledSeconds = callbacks == lastCallbacks ? stalledSeconds + 1 : 0
         lastCallbacks = callbacks
@@ -483,6 +506,9 @@ func runStream(_ options: StreamOptions) -> Never {
             secondsSinceBridgeReport += 1
             if secondsSinceBridgeReport >= nextBridgeReport {
                 say(bridgeReport(playOutput, seconds: secondsSinceBridgeReport))
+                if let roundTrips {
+                    say(roundTrips.minuteLine(seconds: secondsSinceBridgeReport, now: HostClock.now))
+                }
                 secondsSinceBridgeReport = 0
                 nextBridgeReport = 60
             }
@@ -493,8 +519,12 @@ func runStream(_ options: StreamOptions) -> Never {
     let reason = StopReason(rawValue: stopper.reason.load(ordering: .acquiring)) ?? .signal
     // Stop the devices, remove the callbacks, destroy the aggregate and the tap.
     runCleanups()
+    for line in roundTrips?.tick(now: HostClock.now, stopping: true) ?? [] { say(line) }
     if let playOutput, secondsSinceBridgeReport > 0 {
         say(bridgeReport(playOutput, seconds: secondsSinceBridgeReport))
+        if let roundTrips {
+            say(roundTrips.minuteLine(seconds: secondsSinceBridgeReport, now: HostClock.now))
+        }
     }
     // The live tool reports a failure with noirate-io's last line, so this one comes last.
     say("Stopped: \(reason.text). In total: \(describe(counts())).")
