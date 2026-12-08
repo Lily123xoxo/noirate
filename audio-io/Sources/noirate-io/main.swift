@@ -120,7 +120,7 @@ func findDevice(_ uid: String, _ role: String) -> AudioDevice {
 // MARK: - stream: stopping
 
 enum StopReason: Int {
-    case stdinClosed = 1, stdoutClosed, signal, deviceStopped
+    case stdinClosed = 1, stdoutClosed, signal, deviceStopped, playDeviceStopped
 
     var text: String {
         switch self {
@@ -130,8 +130,14 @@ enum StopReason: Int {
         case .deviceStopped:
             "the combined device stopped delivering sound. The microphone or speakers may have "
                 + "been unplugged or changed; start noirate-io again"
+        case .playDeviceStopped:
+            "the device being played to stopped taking sound. It may have been removed or "
+                + "changed; start noirate-io again"
         }
     }
+
+    /// Stops that waiting and starting again may fix.
+    var tryAgain: Bool { self == .deviceStopped || self == .playDeviceStopped }
 }
 
 final class Stopper: @unchecked Sendable {
@@ -223,10 +229,10 @@ func runStream(_ options: StreamOptions) -> Never {
         fail("\(error)")
     }
 
-    // ---- the combined device
+    // ---- the combined device: the microphone and the speaker tap
     let combined: CombinedDevice
     do {
-        combined = try CombinedDevice.create(microphone: mic, speakers: speakers, playTo: playTo)
+        combined = try CombinedDevice.create(microphone: mic, speakers: speakers)
     } catch {
         let tryAgain = (error as? NoirateIOError)?.tryAgain ?? false
         fail("\(error)", code: tryAgain ? ExitCode.tryAgain : ExitCode.failure)
@@ -234,22 +240,13 @@ func runStream(_ options: StreamOptions) -> Never {
     cleanups.append { combined.destroy() }
 
     say("Microphone: \(mic.name). Listening to: \(speakers.name) (\(combined.tapChannels) channels at \(Int(combined.tapRate)) Hz).")
-    if let playTo { say("Playing to: \(playTo.name), all \(playTo.outputChannels) outputs.") }
     say("Input streams: \(combined.inputLayout).")
-    say("Output streams: \(combined.outputLayout).")
-    if !combined.inputLayout.streams(of: .playDevice).isEmpty {
-        say("The play device's own input streams are ignored.")
-    }
 
-    // ---- rings and the IO callback
+    // ---- capture ring and the combined device's IO callback
     let captureRing = FloatRing(capacity: BlockFormat.frames * BlockPump.channels * 50)  // 500 ms
-    let playRing = playTo.map { _ in FloatRing(capacity: BlockFormat.frames * 32) }  // 320 ms
     let pump: BlockPump
     do {
-        pump = try BlockPump(
-            inputLayout: combined.inputLayout, outputLayout: combined.outputLayout,
-            captureRing: captureRing, playRing: playRing,
-            maxQueuedPlayBlocks: 10)  // 100 ms of added delay at most
+        pump = try BlockPump(inputLayout: combined.inputLayout, captureRing: captureRing)
     } catch {
         fail("\(error)")
     }
@@ -267,6 +264,44 @@ func runStream(_ options: StreamOptions) -> Never {
     }
     cleanups.append { AudioDeviceDestroyIOProcID(combined.aggregateID, procID) }
 
+    // ---- the play device: its own IO callback on its own clock, fed through the clock bridge
+    func milliseconds(_ frames: Double) -> String {
+        String(format: "%.1f", frames * 1000 / Double(BlockFormat.rate))
+    }
+    var player: PlayDevice? = nil
+    var playOutput: PlayOutput? = nil
+    if let playTo {
+        let bridge = ClockBridge(
+            targetFrames: ClockBridge.targetFrames(
+                playCallback: PlayDevice.bufferFrames(of: playTo), captureCallback: combined.bufferFrames),
+            framesPerTick: Double(BlockFormat.rate) / HostClock.ticksPerSecond,
+            captureCallback: combined.bufferFrames)
+        let output = PlayOutput(bridge: bridge)
+        let device: PlayDevice
+        do {
+            device = try PlayDevice.attach(playTo, output: output)
+        } catch {
+            let tryAgain = (error as? NoirateIOError)?.tryAgain ?? false
+            fail("\(error)", code: tryAgain ? ExitCode.tryAgain : ExitCode.failure)
+        }
+        cleanups.append { device.destroy() }
+        player = device
+        playOutput = output
+        say(
+            "Playing to: \(playTo.name), all \(playTo.outputChannels) outputs, from its own IO callback "
+                + "of \(device.bufferFrames) frames on its own clock (the combined device's callbacks "
+                + "are \(combined.bufferFrames) frames).")
+        say(
+            "Clock bridge: holds \(milliseconds(bridge.targetFrames)) ms between the microphone's clock "
+                + "and \(playTo.name)'s, resampling to follow the difference.")
+        if let error = device.inputsOffError {
+            say(
+                "Core Audio would not let noirate-io leave \(playTo.name)'s inputs unread (error "
+                    + "\(statusText(error))), so they are read and ignored. If the call hears gaps, "
+                    + "this may be why.")
+        }
+    }
+
     // ---- header line, before any block
     let header =
         "{\"rate\": \(BlockFormat.rate), \"block\": \(BlockFormat.frames), "
@@ -283,6 +318,15 @@ func runStream(_ options: StreamOptions) -> Never {
 
     let stopper = Stopper()
 
+    // The play device first: it plays silence until the clock bridge has its target queued.
+    // The cleanups stop it (`destroy`) after the combined device.
+    if let player {
+        do {
+            try player.start()
+        } catch {
+            fail("\(error)", code: ExitCode.tryAgain)
+        }
+    }
     let startStatus = AudioDeviceStart(combined.aggregateID, procID)
     if startStatus != noErr {
         fail(
@@ -310,9 +354,9 @@ func runStream(_ options: StreamOptions) -> Never {
     writer.qualityOfService = .userInteractive
     writer.start()
 
-    // ---- standard input reader: whole cleaned blocks into the play ring
+    // ---- standard input reader: whole cleaned blocks into the clock bridge
     let readerDrops = Atomic<Int>(0)
-    if let playRing {
+    if let bridge = playOutput?.bridge {
         let reader = Thread {
             let block = UnsafeMutablePointer<Float>.allocate(capacity: BlockFormat.frames)
             let raw = UnsafeMutableRawPointer(block)
@@ -330,8 +374,8 @@ func runStream(_ options: StreamOptions) -> Never {
                         return
                     }
                 }
-                // Only full when the device is not taking blocks at all; drop the newest.
-                if !playRing.write(block, count: BlockFormat.frames) {
+                // Only full when the play device is not taking blocks at all; drop the newest.
+                if !bridge.push(block, now: HostClock.now) {
                     readerDrops.wrappingAdd(1, ordering: .relaxed)
                 }
             }
@@ -355,49 +399,106 @@ func runStream(_ options: StreamOptions) -> Never {
 
     // ---- wait, reporting problems at most once a second
     struct Counts: Equatable {
-        var captureDrops = 0, underruns = 0, playDrops = 0, gaps = 0
+        var captureDrops = 0, underruns = 0, playDrops = 0, gaps = 0, playGaps = 0
+
+        func since(_ b: Counts) -> Counts {
+            Counts(
+                captureDrops: captureDrops - b.captureDrops, underruns: underruns - b.underruns,
+                playDrops: playDrops - b.playDrops, gaps: gaps - b.gaps,
+                playGaps: playGaps - b.playGaps)
+        }
     }
     func counts() -> Counts {
-        Counts(
+        let bridge = playOutput?.bridge
+        return Counts(
             captureDrops: pump.capture.droppedBlocks.load(ordering: .relaxed),
-            underruns: pump.play?.underruns.load(ordering: .relaxed) ?? 0,
-            playDrops: (pump.play?.droppedBlocks.load(ordering: .relaxed) ?? 0)
+            underruns: bridge?.underruns.load(ordering: .relaxed) ?? 0,
+            playDrops: (bridge?.droppedBlocks.load(ordering: .relaxed) ?? 0)
                 + readerDrops.load(ordering: .relaxed),
-            gaps: pump.inputGaps.load(ordering: .relaxed))
+            gaps: pump.inputGaps.load(ordering: .relaxed),
+            playGaps: playOutput?.timingGaps.load(ordering: .relaxed) ?? 0)
     }
+    // The live tool counts some of these phrases (`helper.py`); change both together.
     func describe(_ c: Counts) -> String {
         var parts: [String] = []
         if c.captureDrops > 0 { parts.append("\(c.captureDrops) capture blocks dropped because standard output was not read fast enough") }
         if c.underruns > 0 { parts.append("\(c.underruns) times silence was played because no cleaned block was waiting") }
-        if c.playDrops > 0 { parts.append("\(c.playDrops) cleaned blocks dropped to keep the delay under 100 ms") }
+        if c.playDrops > 0 { parts.append("\(c.playDrops) cleaned blocks dropped to keep the delay down") }
         if c.gaps > 0 { parts.append("\(c.gaps) gaps in the input from Core Audio") }
+        if c.playGaps > 0 { parts.append("\(c.playGaps) gaps in the play device's timing from Core Audio") }
         return parts.isEmpty ? "no problems" : parts.joined(separator: "; ")
+    }
+    // How the clock bridge is doing, so a session's log shows whether it holds.
+    func bridgeReport(_ output: PlayOutput, seconds: Int) -> String {
+        let bridge = output.bridge
+        let spare = bridge.leastSpare.exchange(Int.max, ordering: .relaxed)
+        let lead = output.leastLeadTicks.exchange(Int.max, ordering: .relaxed)
+        var text = "Clock bridge over the last \(seconds) s: "
+        if spare == Int.max {
+            text += "not playing, waiting for cleaned blocks"
+        } else {
+            let ppm = Double(bridge.deviationPPB.load(ordering: .relaxed)) / 1000
+            let held = Double(bridge.heldFrames.load(ordering: .relaxed))
+            text +=
+                "resampling by \(String(format: "%+.1f", ppm)) ppm (positive when the microphone's "
+                + "clock runs faster), queue held at \(milliseconds(held)) ms against a target of "
+                + "\(milliseconds(bridge.targetFrames)) ms, "
+                + (spare >= 0
+                    ? "at least \(milliseconds(Double(spare))) ms to spare before running empty"
+                    : "ran empty at least once")
+        }
+        if lead != Int.max {
+            text +=
+                "; writes landed at least "
+                + "\(String(format: "%.1f", HostClock.milliseconds(ticks: lead))) ms ahead of the "
+                + "play device's clock"
+        }
+        return text + "."
     }
 
     var reported = Counts()
     var lastCallbacks = 0
     var stalledSeconds = 0
+    var lastPlayCallbacks = 0
+    var playStalledSeconds = 0
+    var secondsSinceBridgeReport = 0
+    var nextBridgeReport = 10  // then once a minute
     while stopper.semaphore.wait(timeout: .now() + 1) == .timedOut {
         let now = counts()
         if now != reported {
-            let delta = Counts(
-                captureDrops: now.captureDrops - reported.captureDrops,
-                underruns: now.underruns - reported.underruns,
-                playDrops: now.playDrops - reported.playDrops, gaps: now.gaps - reported.gaps)
-            say("In the last second: \(describe(delta)).")
+            say("In the last second: \(describe(now.since(reported))).")
             reported = now
         }
         let callbacks = pump.callbacks.load(ordering: .relaxed)
         stalledSeconds = callbacks == lastCallbacks ? stalledSeconds + 1 : 0
         lastCallbacks = callbacks
         if stalledSeconds >= 2 { stopper.stop(.deviceStopped) }
+
+        if let playOutput {
+            let playCallbacks = playOutput.callbacks.load(ordering: .relaxed)
+            playStalledSeconds = playCallbacks == lastPlayCallbacks ? playStalledSeconds + 1 : 0
+            lastPlayCallbacks = playCallbacks
+            if playStalledSeconds >= 2 { stopper.stop(.playDeviceStopped) }
+
+            secondsSinceBridgeReport += 1
+            if secondsSinceBridgeReport >= nextBridgeReport {
+                say(bridgeReport(playOutput, seconds: secondsSinceBridgeReport))
+                secondsSinceBridgeReport = 0
+                nextBridgeReport = 60
+            }
+        }
     }
     _ = signalSources
 
     let reason = StopReason(rawValue: stopper.reason.load(ordering: .acquiring)) ?? .signal
-    runCleanups()  // stop the device, remove the callback, destroy the aggregate and the tap
+    // Stop the devices, remove the callbacks, destroy the aggregate and the tap.
+    runCleanups()
+    if let playOutput, secondsSinceBridgeReport > 0 {
+        say(bridgeReport(playOutput, seconds: secondsSinceBridgeReport))
+    }
+    // The live tool reports a failure with noirate-io's last line, so this one comes last.
     say("Stopped: \(reason.text). In total: \(describe(counts())).")
-    exit(reason == .deviceStopped ? ExitCode.tryAgain : ExitCode.ok)
+    exit(reason.tryAgain ? ExitCode.tryAgain : ExitCode.ok)
 }
 
 // MARK: - main

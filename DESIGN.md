@@ -524,6 +524,21 @@ Logging from inside `noirate-io` (its IO timestamps, BlackHole's time and proces
 overloads, and holes in the BlackHole input stream the combined device already
 delivers) would show when the margin goes and whether it slides or jumps.
 
+**Option 2 chosen and tried first (2026-12-08).** `noirate-io` now plays into BlackHole
+the way an ordinary app does: from an IO procedure of its own on BlackHole, on BlackHole's
+clock, outside the combined device, which keeps only the microphone and the speaker tap.
+That procedure tells Core Audio it uses none of BlackHole's inputs, so `noirate-io` no
+longer reads them. The combined device did read them (BlackHole's input stream was part of
+it, and ignored), on the drift-compensated timeline: it was itself an extra reader of the
+kind above. Between the microphone's clock and BlackHole's sits a clock bridge: a
+resampler that reads a few ppm faster or slower than it plays, steered by a slow control
+loop that holds the queue at a target (details under "Between the two clocks"). It holds
+35 ms on its own measure; the queue then averages about 24 ms, against 20 to 23 ms for the
+old play queue in the same simulation, so the call should hear only a few ms more delay.
+**Untested live:** whether the holes go, and how the bridge holds on the maintainer's Mac
+over a long session, are for the next sessions' logs. The measurements above are from the
+old path.
+
 ## Decisions
 
 1. **The canceller is WebRTC's**, through the `livekit` Python package
@@ -534,8 +549,12 @@ delivers) would show when the margin goes and whether it slides or jumps.
    A virtual default output (Background Music) only forwards to the real device, so
    tapping the real one gives exactly what reaches the room. Left and right are kept
    separate.
-3. **One combined device** holds the microphone (its clock leads), the speaker tap,
-   and the device the cleaned sound is played to. Core Audio keeps them in step.
+3. **One combined device** holds the microphone (its clock leads) and the speaker tap.
+   Core Audio keeps them in step. **The cleaned sound is played from an IO procedure of
+   its own on the play device**, on that device's clock, outside the combined device,
+   through a clock bridge in `noirate-io` (amended 2026-12-08; see "Choppy on a call" and
+   "Between the two clocks"). Until then the play device was a third member of the
+   combined device, drift-compensated onto the microphone's clock.
 4. **A small Swift program, `noirate-io`, does device work and nothing else.** All
    processing is Python. They exchange fixed 10 ms blocks over pipes (format below).
 5. **One processing path.** Live running and replaying a recording go through the
@@ -673,14 +692,22 @@ delivers) would show when the margin goes and whether it slides or jumps.
 
 ```
 speakers  <---- everything the Mac plays
-    |  (tap, listen only)
+    |  (tap, listen only)        microphone
+    v                                |
+ combined device, on the microphone's clock
+    |
     v
  noirate-io  ---- 10 ms blocks: mic + left + right ---->  Pipeline (Python)
  (Swift)  <--- 10 ms blocks: cleaned ----------------  canceller, safety cap,
     |                                                  optional later stages
+    |  clock bridge, then an IO callback of its own, on BlackHole's clock
     v
 BlackHole 2ch  ---->  Discord's microphone
 ```
+
+`noirate-io` runs two IO callbacks on two clocks: the combined device's, which captures,
+and the play device's, which plays. They meet in the clock bridge (since 2026-12-08;
+before, the play device was part of the combined device).
 
 ### Block format between `noirate-io` and Python
 
@@ -698,31 +725,121 @@ BlackHole 2ch  ---->  Discord's microphone
   the order they were given, then the taps. `noirate-io` reads that order back from the
   device and stops if the counts do not match, rather than assume microphone first.
   (Probed 2026-12-07: Background Music, microphone and a stereo tap came out as 2, 1, 2
-  channels.)
+  channels.) Since 2026-12-08 the combined device holds only the microphone and the tap;
+  any outputs it has (a headset microphone's own) are kept silent.
 - **Where it will play.** `--play-to` refuses the speakers being tapped, the default
   output and the default alert output, so the cleaned sound cannot be sent somewhere
   that would be heard or fed back. It also refuses a device not running at 48 kHz.
 - **When Python falls behind.** Up to 500 ms of capture is held; past that, whole
   blocks are dropped and counted, so the stream can have gaps after a stall. On the
-  playing side at most 100 ms is queued; older blocks are dropped.
+  playing side at most 100 ms is queued; older whole blocks are dropped (see "Between the
+  two clocks").
 - **Exit codes.** 0 for a normal stop (a pipe closed, or a signal), 1 for a failure a
   person has to fix, with a sentence on standard error, 64 for bad usage, and 2 when
   the devices are not delivering sound right now, so waiting and starting again may fix
-  it. It exits 2 if no device callback arrives for 2 s.
+  it. It exits 2 if no callback arrives for 2 s from the combined device, or from the
+  play device.
   `noirate live` itself exits 3 when another copy is already running, and 4 when there
   is no BlackHole device to play to, so the app can tell those apart from a failure.
   Every other failure of `live` exits 1.
 - **What counts as "try again" (2).** No callbacks for 2 s; the combined device cannot
-  be made, attached to or started; no default microphone, or no speaker device, at the
-  moment it starts. These are what a sleep, a wake or a device change looks like. Not
-  2: no microphone permission, the speaker tap cannot be made (the system audio
-  permission), a device at the wrong rate, a device UID that was given and is not
-  found, stream layouts that do not match. Those need a person, and waiting would only
-  hide them. Python reads the code, not the sentence: `helper.DevicesUnavailable`.
-- **Waits for two blocks before playing**, at the start and again after running empty,
-  so the first second no longer plays gaps (the first live session had 14). This adds
-  10 ms of delay. Not yet confirmed while actually playing.
+  be made, attached to or started; the play device cannot be attached to or started; no
+  default microphone, or no speaker device, at the moment it starts. These are what a
+  sleep, a wake or a device change looks like. Not 2: no microphone permission, the
+  speaker tap cannot be made (the system audio permission), a device at the wrong rate,
+  a device UID that was given and is not found, stream layouts that do not match. Those
+  need a person, and waiting would only hide them. Python reads the code, not the
+  sentence: `helper.DevicesUnavailable`.
+- **Waits for the clock bridge's target before playing**, at the start and again after
+  running empty (see "Between the two clocks"). Until 2026-12-08 it waited for two
+  blocks, which removed the 14 gaps the first live session had in its first second.
 - **Needs macOS 15**, for Swift's built-in atomics. The taps alone need 14.2.
+
+### Between the two clocks
+
+Decided 2026-12-08 with option 2 under "Choppy on a call". `ClockBridge` in
+`audio-io/Sources/AudioIO/ClockBridge.swift`; the play device's callback is `PlayOutput`.
+
+- **Why a bridge.** Cleaned blocks come back from Python at the microphone's pace, and the
+  play device's IO callback takes sound at its own. BlackHole declares no clock domain and
+  runs on the Mac's host clock; the microphone and speakers have their own. The two differ
+  by an unknown, steady amount of some parts per million: at 100 ppm a plain queue would
+  gain or lose 0.36 s an hour. Before, Core Audio's drift compensation absorbed this,
+  inside the combined device.
+- **How: a resampler that follows the difference.** The bridge reads its input a few ppm
+  faster or slower than one input sample per output sample, at the clocks' difference, so
+  while it keeps up it never drops or repeats a sample. Each output is the input
+  interpolated at a position that advances by that rate, with a windowed sinc (Kaiser
+  window, beta 8, 32 taps, tabulated at 256 positions between samples with linear
+  interpolation between them). Against an ideal fractional delay it is within -75 dB at
+  every position up to 20 kHz, -82 dB up to 16 kHz (worked out numerically on
+  2026-12-08), and at a whole-sample position it copies its input exactly. 100 ppm off is
+  a pitch change of 0.17 cents. Turned down: dropping or repeating single samples, which
+  puts a step in the waveform each time (every 0.2 s at 100 ppm), and whole blocks, worse;
+  cubic interpolation, which loses up to 3 dB at 16 kHz at half-sample positions, coming
+  and going as the position drifts.
+- **The control loop.** Proportional-integral, natural frequency 1/15 rad/s, damping 1, on
+  a measure of the queue smoothed over 1 s. The integral learns the clocks' difference
+  (at most ±500 ppm); the proportional part pulls the queue back after a disturbance. The
+  rate is kept within ±1000 ppm (1.7 cents). It settles in about a minute; after that, in
+  simulation, the learned difference was within 3 ppm of the true one and the rate
+  within about 110 ppm of it (0.19 cents). It starts again from nothing each time
+  `noirate-io` starts.
+- **What it measures.** The queue (input not yet played) plus the time since the last
+  block arrived, as frames, at most a capture callback and a block. Blocks arrive one per
+  512-frame capture callback (two every 15th, since 512 is not a multiple of 480), and
+  play callbacks take 512 frames on the other clock. Seen at play callbacks, the plain
+  queue stays flat and then jumps by a whole callback each time the slowly drifting phase
+  between the two cycles crosses over; the added term makes it continuous, so the jumps
+  do not steer the rate.
+- **Target and added delay.** The measure is held at the play callback plus the capture
+  callback plus 656 frames: half a block for the 480-in-512 swing, 400 frames (8 ms) for
+  Python's and the threads' jitter, and the kernel's 16 frames of look-ahead. With
+  512-frame callbacks on both sides, Core Audio's usual size, that is 1680 frames, 35 ms.
+  Chosen by simulating the two cycles with blocks arriving 0.2 to 2.6 ms after their
+  callback plus a slow block of 5 to 20 ms about every 3 minutes, over seven simulated
+  hours at clock differences from -300 to +300 ppm: 30 ms gave about 7 silence fills an
+  hour, 35 ms about 1, 40 ms none; at 28 ms or less the phase alone makes fills, with no
+  slow blocks at all. The same
+  model of the old path gave 2 to 3 an hour, as the 64-minute session on 2026-12-08 had
+  (3). The queue itself then averages about 24 ms over time, against 20 to 23 ms for the
+  old play queue in the same model, and the kernel's look-ahead adds 0.33 ms: a few ms
+  more delay on the call than before. Scripts and numbers were throwaway, not kept.
+- **When it runs empty** the rest of the callback is silence, never a repeat, and it
+  waits for the target again. Every callback of silence after the first start is counted,
+  in the same sentence as before ("times silence was played because no cleaned block was
+  waiting"), so `noirate_io_filled` means what it did. The kernel's left side restarts
+  from silence, so nothing from before the gap is played again. Only whole blocks reach
+  the bridge, as before: a partial block at the end of input is never played.
+- **When too much is queued.** At a restart after running empty, where silence has
+  already broken the sound (often because Python is catching up), whole blocks are
+  dropped while the measure is a block or more over the target. While playing, the same
+  if more than 100 ms is queued. Counted as "cleaned blocks dropped to keep the delay
+  down".
+- **Clamped twice.** Samples are clamped as they enter the bridge (NaN becomes silence)
+  and as they leave it, since the kernel can overshoot full scale by a few percent.
+- **Not a reader of BlackHole.** The play device's IO procedure is marked as using none of
+  the device's input streams (`kAudioDevicePropertyIOProcStreamUsage`), so Core Audio does
+  not read BlackHole's input for this process. If Core Audio refuses, `noirate-io` says so
+  in one line at the start and carries on.
+- **Built and rebuilt with the combined device.** The play device's IO procedure is made
+  when `stream` starts and removed when it stops. Sleep, wake and device changes rebuild
+  both the way they did: `noirate-io` exits 2 and `live` starts it again. The play device
+  is started first and plays silence until the target is queued.
+- **What the log shows.** At the start: both devices' callback sizes and the target.
+  After 10 s and then every minute, one line: the rate correction in ppm (positive when
+  the microphone's clock runs faster), the smoothed measure against the target, the least
+  input to spare at the start of a play callback (how close it came to running empty),
+  and the least time between a play callback starting and its output being due on the
+  play device's clock (how far ahead of BlackHole's own time the writes land). In the
+  once-a-second problem line, new: "gaps in the play device's timing from Core Audio",
+  when its output time stamps skip.
+- **How this squares with "no processing in `noirate-io`".** That rule keeps everything
+  that shapes the sound in `Pipeline`, so a replay scores exactly what runs live. The
+  bridge does not shape the sound: it carries samples from one clock to another, as Core
+  Audio's drift compensation did before, outside our code. Its only effects are a rate
+  change of a few ppm and an interpolation error under -75 dB, it takes nothing from
+  `Config`, and a replay has no second clock to bridge. It is device work.
 
 ### What a live session leaves behind
 

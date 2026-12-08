@@ -14,35 +14,23 @@ final class StreamLayoutTests: XCTestCase {
         XCTAssertEqual(layout.first(of: .speakerTap)?.streamIndex, 1)
     }
 
-    func testPlayDeviceInputsSitBetweenMicrophoneAndTap() throws {
-        // BlackHole 2ch has a 2-channel input stream of its own; taps come after all devices.
-        let blackHole = LayoutPart(owner: .playDevice, streams: [2])
+    func testTapComesAfterEveryMicrophoneStream() throws {
+        // A microphone device with two input streams: the tap follows both, and the first
+        // microphone stream is the one used.
+        let twoStreams = LayoutPart(owner: .microphone, streams: [2, 1])
         let layout = try StreamLayout.build(
-            subDeviceOrder: ["mic", "bh"], subDevices: ["mic": mic, "bh": blackHole], taps: [tap],
-            actual: [1, 2, 2])
-        XCTAssertEqual(layout.first(of: .microphone)?.streamIndex, 0)
-        XCTAssertEqual(layout.first(of: .playDevice)?.streamIndex, 1)
+            subDeviceOrder: ["mic"], subDevices: ["mic": twoStreams], taps: [tap], actual: [2, 1, 2])
+        XCTAssertEqual(layout.streams(of: .microphone).map(\.streamIndex), [0, 1])
+        XCTAssertEqual(layout.first(of: .microphone)?.channels, 2)
         XCTAssertEqual(layout.first(of: .speakerTap)?.streamIndex, 2)
     }
 
-    func testFollowsTheAggregatesOrderNotTheMainDevice() throws {
-        // What the 2026-12-07 probe showed: [other device, microphone] + tap -> [2, 1, 2].
-        let other = LayoutPart(owner: .playDevice, streams: [2])
+    func testMicrophoneWithNoStreamsOnThisSide() throws {
+        let noInputs = LayoutPart(owner: .microphone, streams: [])
         let layout = try StreamLayout.build(
-            subDeviceOrder: ["other", "mic"], subDevices: ["mic": mic, "other": other],
-            taps: [tap], actual: [2, 1, 2])
-        XCTAssertEqual(layout.first(of: .microphone)?.streamIndex, 1)
-        XCTAssertEqual(layout.first(of: .speakerTap)?.streamIndex, 2)
-    }
-
-    func testMultiStreamDevicesAndEmptySides() throws {
-        let headset = LayoutPart(owner: .microphone, streams: [])  // output side: none
-        let play = LayoutPart(owner: .playDevice, streams: [2, 2])
-        let layout = try StreamLayout.build(
-            subDeviceOrder: ["mic", "play"], subDevices: ["mic": headset, "play": play], taps: [],
-            actual: [2, 2])
-        XCTAssertEqual(layout.streams(of: .playDevice).map(\.streamIndex), [0, 1])
+            subDeviceOrder: ["mic"], subDevices: ["mic": noInputs], taps: [tap], actual: [2])
         XCTAssertNil(layout.first(of: .microphone))
+        XCTAssertEqual(layout.first(of: .speakerTap)?.streamIndex, 0)
     }
 
     func testRefusesAMismatch() {
@@ -93,19 +81,16 @@ final class BlockPumpTests: XCTestCase {
         })
     }
 
-    func testCapturesMicAndTapAroundThePlayDevicesInputs() {
-        // Input streams: mic (1), BlackHole's own input (2, ignored), tap (2).
-        let input = entries([(.microphone, 1), (.playDevice, 2), (.speakerTap, 2)])
-        let output = entries([(.playDevice, 2)])
+    func testCapturesMicAndTapAsWholeBlocks() {
+        // Input streams: a two-stream microphone device (1, then 2, ignored), then the tap (2).
+        let input = entries([(.microphone, 1), (.microphone, 2), (.speakerTap, 2)])
         let captureRing = FloatRing(capacity: 480 * 3 * 4)
-        let pump = try! BlockPump(
-            inputLayout: input, outputLayout: output, captureRing: captureRing, playRing: nil,
-            maxQueuedPlayBlocks: 10)
+        let pump = try! BlockPump(inputLayout: input, captureRing: captureRing)
         let frames = 512
         let buffers = FakeBuffers(channels: [1, 2, 2], frames: frames) { stream, i in
             switch stream {
             case 0: Float(i)  // mic: frame number
-            case 1: -99  // BlackHole input: must not appear
+            case 1: -99  // the microphone device's second stream: must not appear
             default: i % 2 == 0 ? 1000 + Float(i / 2) : 2000 + Float(i / 2)  // tap L, R
             }
         }
@@ -118,47 +103,19 @@ final class BlockPumpTests: XCTestCase {
         XCTAssertFalse(block.contains(-99))
     }
 
-    func testPlaysToEveryChannelOfThePlayDeviceOnlyAndSilencesTheRest() {
-        // Output streams: a headset microphone's own output (2), then the play device (2).
-        let input = entries([(.microphone, 1), (.speakerTap, 2)])
-        let output = entries([(.microphone, 2), (.playDevice, 2)])
-        let playRing = FloatRing(capacity: 480 * 32)
-        let pump = try! BlockPump(
-            inputLayout: input, outputLayout: output, captureRing: FloatRing(capacity: 4096),
-            playRing: playRing, maxQueuedPlayBlocks: 10)
-        let block = (0..<480).map { Float($0) / 100 - 2 }  // runs from -2 to 2.79: needs clamping
-        playRing.write(block, count: 480)
-        playRing.write([Float](repeating: 0.25, count: 480), count: 480)  // playing waits for two
-
-        let out = FakeBuffers(channels: [2, 2], frames: 512) { _, _ in 0.7 }  // stale garbage
-        pump.process(input: nil, inputTime: nil, output: out.list.unsafeMutablePointer)
-        XCTAssertEqual(out.samples(0), [Float](repeating: 0, count: 1024), "not the play device")
-        let played = out.samples(1)
-        for frame in 0..<480 {
-            let expected = clampSample(block[frame])
-            XCTAssertEqual(played[2 * frame], expected)
-            XCTAssertEqual(played[2 * frame + 1], expected)
-        }
-        XCTAssertEqual(
-            Array(played[960...]), [Float](repeating: 0.25, count: 64), "then the next block")
-        XCTAssertTrue(played.allSatisfy { $0 >= -1 && $0 <= 1 })
-    }
-
-    func testCaptureOnlySilencesAnyOutputs() {
+    func testSilencesAnyOutputsTheCombinedDeviceHas() {
+        // A headset microphone's own outputs are part of the combined device: keep them silent.
         let pump = try! BlockPump(
             inputLayout: entries([(.microphone, 1), (.speakerTap, 2)]),
-            outputLayout: entries([(.microphone, 2)]), captureRing: FloatRing(capacity: 4096),
-            playRing: nil, maxQueuedPlayBlocks: 10)
-        let out = FakeBuffers(channels: [2], frames: 64) { _, _ in 0.7 }
+            captureRing: FloatRing(capacity: 4096))
+        let out = FakeBuffers(channels: [2], frames: 64) { _, _ in 0.7 }  // stale garbage
         pump.process(input: nil, inputTime: nil, output: out.list.unsafeMutablePointer)
         XCTAssertEqual(out.samples(0), [Float](repeating: 0, count: 128))
     }
 
-    func testRefusesToPlayWithoutPlayStreams() {
+    func testRefusesALayoutWithoutTheTap() {
         XCTAssertThrowsError(
             try BlockPump(
-                inputLayout: entries([(.microphone, 1), (.speakerTap, 2)]),
-                outputLayout: entries([]), captureRing: FloatRing(capacity: 4096),
-                playRing: FloatRing(capacity: 4096), maxQueuedPlayBlocks: 10))
+                inputLayout: entries([(.microphone, 1)]), captureRing: FloatRing(capacity: 4096)))
     }
 }

@@ -1,9 +1,10 @@
 import CoreAudio
 import Foundation
 
-/// One private aggregate device holding the microphone (whose clock leads), a listen-only tap
-/// on the speaker device and, optionally, the device cleaned sound is played to. Core Audio
-/// keeps them all on the microphone's clock, so everything arrives in one IO callback.
+/// One private aggregate device holding the microphone (whose clock leads) and a listen-only
+/// tap on the speaker device. Core Audio keeps the tap on the microphone's clock, so both
+/// arrive in one IO callback. The device cleaned sound is played to is not part of it: it has
+/// its own IO procedure on its own clock (`PlayDevice`).
 ///
 /// Nothing here changes a default device or mutes anything. The tap and the aggregate are
 /// private: no other app sees them, and Core Audio removes them if this process dies.
@@ -14,12 +15,13 @@ public final class CombinedDevice {
     public let tapChannels: Int
     public let tapRate: Double
     public let inputLayout: StreamLayout
-    public let outputLayout: StreamLayout
+    /// Frames per IO callback on the combined device, 512 if it does not say.
+    public let bufferFrames: Int
     private var destroyed = false
 
     private init(
         tapID: AudioObjectID, aggregateID: AudioObjectID, rate: Double, tapChannels: Int,
-        tapRate: Double, inputLayout: StreamLayout, outputLayout: StreamLayout
+        tapRate: Double, inputLayout: StreamLayout, bufferFrames: Int
     ) {
         self.tapID = tapID
         self.aggregateID = aggregateID
@@ -27,12 +29,10 @@ public final class CombinedDevice {
         self.tapChannels = tapChannels
         self.tapRate = tapRate
         self.inputLayout = inputLayout
-        self.outputLayout = outputLayout
+        self.bufferFrames = bufferFrames
     }
 
-    public static func create(
-        microphone: AudioDevice, speakers: AudioDevice, playTo: AudioDevice?
-    ) throws -> CombinedDevice {
+    public static func create(microphone: AudioDevice, speakers: AudioDevice) throws -> CombinedDevice {
         // A tap on everything sent to the speaker device's first stream. `.unmuted` means it
         // only listens: the speakers keep playing exactly as before.
         let description = CATapDescription(
@@ -69,15 +69,8 @@ public final class CombinedDevice {
             }
 
             // The microphone is the main sub-device: its clock drives the aggregate, so it
-            // needs no drift compensation. The play device runs on its own clock and gets
-            // resampled onto the microphone's; so does the tap.
-            var subDevices: [[String: Any]] = [[kAudioSubDeviceUIDKey: microphone.uid]]
-            if let playTo {
-                subDevices.append([
-                    kAudioSubDeviceUIDKey: playTo.uid,
-                    kAudioSubDeviceDriftCompensationKey: true,
-                ])
-            }
+            // needs no drift compensation. The tap is resampled onto the microphone's clock.
+            let subDevices: [[String: Any]] = [[kAudioSubDeviceUIDKey: microphone.uid]]
             let composition: [String: Any] = [
                 kAudioAggregateDeviceNameKey: "noirate-io",
                 kAudioAggregateDeviceUIDKey: "noirate-io-" + UUID().uuidString,
@@ -111,44 +104,31 @@ public final class CombinedDevice {
                         + "in Audio MIDI Setup, then try again.")
             }
 
-            // Work out which stream is which from the aggregate's own sub-device order,
-            // rather than assuming [microphone, tap]: a play device's inputs sit between them.
+            // Work out which stream is which from the aggregate's own sub-device order, rather
+            // than assuming [microphone, tap].
             let order = Property.strings(aggregateID, kAudioAggregateDevicePropertyFullSubDeviceList)
-            var inputs = [microphone.uid: LayoutPart(owner: .microphone, streams: microphone.inputStreams)]
-            var outputs = [microphone.uid: LayoutPart(owner: .microphone, streams: microphone.outputStreams)]
-            if let playTo {
-                inputs[playTo.uid] = LayoutPart(owner: .playDevice, streams: playTo.inputStreams)
-                outputs[playTo.uid] = LayoutPart(owner: .playDevice, streams: playTo.outputStreams)
-            }
             let inputLayout = try StreamLayout.build(
-                subDeviceOrder: order, subDevices: inputs,
+                subDeviceOrder: order,
+                subDevices: [microphone.uid: LayoutPart(owner: .microphone, streams: microphone.inputStreams)],
                 taps: [LayoutPart(owner: .speakerTap, streams: [Int(tapFormat.mChannelsPerFrame)])],
                 actual: Property.streamChannels(aggregateID, kAudioObjectPropertyScopeInput))
-            let outputLayout = try StreamLayout.build(
-                subDeviceOrder: order, subDevices: outputs, taps: [],
-                actual: Property.streamChannels(aggregateID, kAudioObjectPropertyScopeOutput))
 
-            // The IO callback reads and writes raw Float32; make sure that is what it gets.
-            for scope in [kAudioObjectPropertyScopeInput, kAudioObjectPropertyScopeOutput] {
-                for format in Property.virtualFormats(aggregateID, scope) {
-                    let isFloat32 =
-                        format.mFormatID == kAudioFormatLinearPCM
-                        && format.mFormatFlags & kAudioFormatFlagIsFloat != 0
-                        && format.mFormatFlags & kAudioFormatFlagIsNonInterleaved == 0
-                        && format.mBitsPerChannel == 32
-                    if !isFloat32 {
-                        throw NoirateIOError(
-                            "A stream of the combined device is not 32-bit float audio, which "
-                                + "noirate-io expects. Start noirate-io again; if it keeps happening, "
-                                + "this is a bug.")
-                    }
+            // The IO callback reads raw Float32; make sure that is what it gets. Its outputs (a
+            // headset microphone's own, if any) are only ever zeroed, whatever their format.
+            for format in Property.virtualFormats(aggregateID, kAudioObjectPropertyScopeInput) {
+                if !isFloat32(format) {
+                    throw NoirateIOError(
+                        "A stream of the combined device is not 32-bit float audio, which "
+                            + "noirate-io expects. Start noirate-io again; if it keeps happening, "
+                            + "this is a bug.")
                 }
             }
 
             return CombinedDevice(
                 tapID: tapID, aggregateID: aggregateID, rate: rate,
                 tapChannels: Int(tapFormat.mChannelsPerFrame), tapRate: tapFormat.mSampleRate,
-                inputLayout: inputLayout, outputLayout: outputLayout)
+                inputLayout: inputLayout,
+                bufferFrames: Int(Property.uint32(aggregateID, kAudioDevicePropertyBufferFrameSize) ?? 512))
         } catch {
             undo()
             throw error

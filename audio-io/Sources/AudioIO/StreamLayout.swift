@@ -2,13 +2,11 @@
 public enum StreamOwner: Equatable, Sendable, CustomStringConvertible {
     case microphone
     case speakerTap
-    case playDevice
 
     public var description: String {
         switch self {
         case .microphone: "microphone"
         case .speakerTap: "speaker tap"
-        case .playDevice: "play device"
         }
     }
 }
@@ -31,9 +29,9 @@ public struct LayoutPart: Equatable, Sendable {
 /// the aggregate's full sub-device list (the main device is not moved to the front), then
 /// each tap's stream in tap-list order. Checked on this machine on 2026-12-07: sub-devices
 /// [Background Music (2 in), microphone (1 in)] plus a stereo tap gave input streams
-/// [2, 1, 2]. So a stream's position depends on what else is in the aggregate: a play
-/// device such as BlackHole has input streams of its own that land between the
-/// microphone and the tap.
+/// [2, 1, 2]. So a stream's position depends on what else is in the aggregate. Since
+/// 2026-12-08 the aggregate holds only the microphone and the tap (the play device has its
+/// own IO procedure), but the order is still read back rather than assumed.
 public struct StreamLayout: Equatable, Sendable, CustomStringConvertible {
     public struct Entry: Equatable, Sendable {
         public let owner: StreamOwner
