@@ -568,6 +568,22 @@ call. What would show it: `noirate-io` timing each block's round trip (a capture
 written to Python until its cleaned block comes back) and logging the late ones, next to
 what the rest of the Mac was doing at those moments.
 
+**BlackHole recorded 74 minutes in (2026-12-08, 22:15).** Same recorder and comparison
+as at 19:38 and 19:43, with the user's go-ahead (`data/blackhole-checks/2026-12-08/`,
+take `2026-12-08_221551_problem-clock-bridge-test-blackhole-recorded-al`). **No runs of
+exact zeros**, against 250 in 20 s at 19:38 on the old path, 55 minutes in. Every half
+second matched the output with correlation 0.998 or better; the best alignment moved by
+0.1 ms over the 20 s, as it should when the sound is resampled onto another clock. Writes
+stayed 10.3 to 10.5 ms ahead of BlackHole's clock in all 74 minute reports. That is one
+recording past the point where the old path broke; longer sessions and sessions after a
+sleep will show whether it holds.
+
+The run-empties went on: 8 times, 15 callbacks of silence in 76 minutes (21:04:34,
+21:05:00, 21:07:47, 21:41:27, 22:01:54, 22:04:55, 22:06:34 and 22:06:35), with Python
+under 2.3 ms a block every time and none inside the recording. The old path filled in 3
+callbacks in 64 minutes, so the bridge runs empty more often than the old play queue did,
+and each time costs more. The round-trip logging above is the next step.
+
 ## Decisions
 
 1. **The canceller is WebRTC's**, through the `livekit` Python package
