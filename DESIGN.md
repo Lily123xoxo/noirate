@@ -456,6 +456,38 @@ after the pipeline. Recording BlackHole records the user's voice, so it needs th
 go-ahead each time. Long sessions with no wake, and sessions started just after a wake,
 will show which of the two it follows.
 
+**It happened again, and BlackHole was recorded (2026-12-08, 19:38).** The session
+`2026-12-08_184046_live` (the one started by the restart above, no sleep since) had run
+55 minutes when the people on the call said the voice was choppy again. With the user's
+go-ahead, a throwaway recorder outside the repo (AVAudioEngine reading BlackHole's
+input, 1 channel, float) took 20 s of what BlackHole carried, and a mark right after
+saved the live output for the same seconds. Recordings, recorder and comparison scripts
+are in `data/blackhole-checks/2026-12-08/`.
+
+- **BlackHole had holes the output did not.** 250 runs of exact zeros, 252 to 321
+  frames (5.2 to 6.7 ms) each, in pairs 21.3 ms apart, one pair every 160 ms: 1.48 s
+  of the 20 s. 8 of them fell in speech. The same 20 s of `cleaned.wav` had none.
+- **Nothing else differed.** The two lined up at one fixed offset for the whole 20 s
+  (best match in every half second within ±40 ms was 0 ms), so no samples were lost or
+  added; they were replaced with zeros in place. Outside the holes BlackHole matched the
+  output (correlation 0.96 overall; gain -0.64 dB, about what 7.4% zeros takes away).
+- **After a restart it was clean.** The app was quit and reopened at 19:43:13 and BlackHole
+  recorded the same way at 19:43:28: no zero runs, gain 0.00 dB, correlation 1.000 in
+  every half second. Same recorder, so the recorder is not what made the holes.
+
+So the break is after the pipeline: in the path from `noirate-io` into BlackHole, or in
+how BlackHole is read. It built up within a session that did not start after a wake,
+and a restart clears it. When it started in those 55 minutes is not known; `noirate-io`
+filled in silence at 18:41:47, 19:05:06 and 19:29:10 (5 times in that second), and
+whether one of those set it off is not known either.
+
+A lead, not checked: 160 ms is 7680 frames, the least common multiple of 480
+(`noirate-io`'s block) and 512. If the recorder read BlackHole in 512-frame cycles
+(its buffer size was not checked), the holes repeat where the reader's cycles and the
+writer's line up, which would point at where in BlackHole's buffer the writes land
+rather than at blocks going missing. Discord reads with its own buffer size, so the
+pattern it hears may differ. Not fixed yet.
+
 ## Decisions
 
 1. **The canceller is WebRTC's**, through the `livekit` Python package
