@@ -4,8 +4,11 @@
 //       JSON on standard output: the microphone, the speaker device that would be tapped,
 //       and the devices sound could be played to.
 //   noirate-io stream [--play-to <uid>] [--mic <uid>] [--speakers <uid>]
+//                     [--leave-out <bundle identifier prefix>]...
 //       One JSON line, then raw capture blocks on standard output. With --play-to, reads
-//       cleaned blocks from standard input and plays them to that device.
+//       cleaned blocks from standard input and plays them to that device. With --leave-out,
+//       the sound of programs whose bundle identifier starts that way is kept out of the
+//       speaker feed (see "Leaving Discord out of the speaker feed" in DESIGN.md).
 //
 // Exit codes: 0 a normal stop, 1 a failure a person has to fix, 2 the devices are not
 // delivering sound right now (waiting and starting again may fix it), 64 bad usage.
@@ -50,7 +53,9 @@ let usage = """
     Usage:
       noirate-io devices
       noirate-io stream [--play-to <device uid>] [--mic <device uid>] [--speakers <device uid>]
-    Run `noirate-io devices` to see device UIDs.
+                        [--leave-out <bundle identifier prefix>]...
+    Run `noirate-io devices` to see device UIDs. --leave-out keeps the sound of programs
+    whose bundle identifier starts that way (com.hnc.Discord, say) out of the speaker feed.
     """
 
 // MARK: - devices
@@ -89,21 +94,25 @@ struct StreamOptions {
     var playTo: String?
     var mic: String?
     var speakers: String?
+    /// Bundle identifier prefixes of programs to keep out of the speaker feed.
+    var leaveOut: [String] = []
 }
 
 func parseStreamOptions(_ arguments: ArraySlice<String>) -> StreamOptions {
     var options = StreamOptions()
     var rest = arguments
     while let flag = rest.popFirst() {
-        guard ["--play-to", "--mic", "--speakers"].contains(flag) else {
+        guard ["--play-to", "--mic", "--speakers", "--leave-out"].contains(flag) else {
             fail("Unknown option \(flag).\n\(usage)", code: ExitCode.usage)
         }
-        guard let value = rest.popFirst(), !value.hasPrefix("--") else {
-            fail("\(flag) needs a device UID after it.\n\(usage)", code: ExitCode.usage)
+        guard let value = rest.popFirst(), !value.isEmpty, !value.hasPrefix("--") else {
+            let what = flag == "--leave-out" ? "the start of a bundle identifier" : "a device UID"
+            fail("\(flag) needs \(what) after it.\n\(usage)", code: ExitCode.usage)
         }
         switch flag {
         case "--play-to": options.playTo = value
         case "--mic": options.mic = value
+        case "--leave-out": options.leaveOut.append(value)
         default: options.speakers = value
         }
     }
@@ -232,7 +241,8 @@ func runStream(_ options: StreamOptions) -> Never {
     // ---- the combined device: the microphone and the speaker tap
     let combined: CombinedDevice
     do {
-        combined = try CombinedDevice.create(microphone: mic, speakers: speakers)
+        combined = try CombinedDevice.create(
+            microphone: mic, speakers: speakers, leavingOut: options.leaveOut)
     } catch {
         let tryAgain = (error as? NoirateIOError)?.tryAgain ?? false
         fail("\(error)", code: tryAgain ? ExitCode.tryAgain : ExitCode.failure)
@@ -241,6 +251,7 @@ func runStream(_ options: StreamOptions) -> Never {
 
     say("Microphone: \(mic.name). Listening to: \(speakers.name) (\(combined.tapChannels) channels at \(Int(combined.tapRate)) Hz).")
     say("Input streams: \(combined.inputLayout).")
+    combined.watchLeftOut { say($0) }
 
     // ---- capture ring and the combined device's IO callback
     let captureRing = FloatRing(capacity: BlockFormat.frames * BlockPump.channels * 50)  // 500 ms
@@ -486,6 +497,7 @@ func runStream(_ options: StreamOptions) -> Never {
     var secondsSinceBridgeReport = 0
     var nextBridgeReport = 10  // then once a minute
     while stopper.semaphore.wait(timeout: .now() + 1) == .timedOut {
+        combined.checkLeftOut()
         let now = counts()
         if now != reported {
             say("In the last second: \(describe(now.since(reported))).")

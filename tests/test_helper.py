@@ -210,6 +210,29 @@ def test_open_stream_reads_a_real_pipe(tmp_path: Path, monkeypatch: pytest.Monke
     np.testing.assert_array_equal(blocks[3][1], frames[3 * BLOCK :, 1:])
 
 
+def test_open_stream_passes_on_the_programs_to_leave_out(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seen = tmp_path / "arguments"
+    script = fake_noirate_io(
+        tmp_path,
+        f"open({str(seen)!r}, 'w').write(' '.join(sys.argv[1:]))\n"
+        f"sys.stdout.buffer.write({HEADER_LINE!r})\n",
+    )
+    monkeypatch.setattr(helper, "binary", lambda: script)
+    monkeypatch.delenv("NOIRATE_LEAVE_OUT", raising=False)
+    helper.open_stream("X", echo_stderr=False).close()
+    assert seen.read_text() == "stream --play-to X --leave-out com.hnc.Discord"
+
+    monkeypatch.setenv("NOIRATE_LEAVE_OUT", "com.hnc.Discord, com.example.Call")
+    helper.open_stream(echo_stderr=False).close()
+    assert seen.read_text() == "stream --leave-out com.hnc.Discord --leave-out com.example.Call"
+
+    monkeypatch.setenv("NOIRATE_LEAVE_OUT", "nothing")
+    helper.open_stream(echo_stderr=False).close()
+    assert seen.read_text() == "stream"
+
+
 def test_open_stream_fails_with_noirate_io_sentence(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

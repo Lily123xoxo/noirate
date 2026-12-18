@@ -323,10 +323,16 @@ def open_stream(play_to: str | None = None, echo_stderr: bool = True) -> Stream:
     one whose blocks can be read. If noirate-io fails to start, raises `NoirateIOError` with
     its sentence (`DevicesUnavailable` if the devices are not delivering sound right now).
     `echo_stderr` passes noirate-io's messages on to our standard error.
+
+    The programs `paths.leave_out` names (Discord, unless `NOIRATE_LEAVE_OUT` says
+    otherwise) are kept out of the speaker feed, so what comes back as the reference does
+    not have their sound in it.
     """
     command = [str(binary()), "stream"]
     if play_to is not None:
         command += ["--play-to", play_to]
+    for prefix in paths.leave_out():
+        command += ["--leave-out", prefix]
     process = subprocess.Popen(
         command,
         stdin=subprocess.PIPE if play_to is not None else subprocess.DEVNULL,

@@ -648,6 +648,64 @@ thread was off the CPU. CPU time close to the clock means it was running the who
 either more work, or running slowly (a slower core or a lower clock speed), which this
 alone does not separate.
 
+## Leaving Discord out of the speaker feed (2026-12-18)
+
+**Decided by the maintainer on 2026-12-18:** the speaker feed is everything the
+speakers play except Discord's own sound. Discord removes its own sound from its
+input itself (its Echo Cancellation switch), so removing it here as well was the
+same work done twice. Until this change the feed held the other people's voices too,
+and the canceller removed them from the microphone along with music and streams.
+
+It ran first as a separate test app, on a call, before becoming the default the same
+day. In that session the tap listed Discord's four processes as left out from the
+start, and the microphone reached the output within 0.4 dB in its loud seconds.
+
+What this trades, none of it measured yet:
+
+- With no music playing, the reference is silent while others talk, so the canceller
+  has nothing to act on and the voice passes as it does with silent speakers. Before,
+  it was cut whenever the speakers played anything (see "The voice while music
+  plays").
+- While music plays, the others' voices in the microphone are not in the reference. To
+  the canceller they are someone talking in the room, which is the case it removes
+  music worst in.
+- Discord has to remove its own echo from sound that has been through this tool:
+  later than it expects by the tool's delay, and changed by the canceller while music
+  plays.
+- **Discord's Echo Cancellation has to be on**, or the others hear themselves. The
+  README says so in its install steps.
+
+**How it works.** `noirate-io stream --leave-out <bundle identifier prefix>` creates the
+speaker tap excluding every process Core Audio lists whose bundle identifier starts
+that way (`LeftOut` in `AudioIO`). `com.hnc.Discord` covers Discord, its other builds
+and its helper processes; the one that plays a call's sound is
+`com.hnc.Discord.helper.Renderer` (seen on Discord 0.0.428). The tap still only
+listens: those programs play through the speakers as before.
+
+- Core Audio only lists a program once it has opened a sound device, so the processes
+  to leave out change while the tap runs. `noirate-io` is told when the list changes,
+  looks once a second as well, and sets the tap's description again
+  (`kAudioTapPropertyDescription`, which a live tap accepts; checked on macOS 27.3 with
+  a tap that was created, changed, read back and removed without reading sound).
+- After each change it reads the tap's own list back and says in the log what is left
+  out: "The speaker feed leaves out programs whose bundle identifier starts with ...".
+  If the tap does not take the change it says so once and keeps trying.
+- Until a newly listed process is excluded (a second at most) its sound is in the feed.
+- Python chooses what is left out (`paths.leave_out`, passed on by
+  `helper.open_stream`): Discord by default, for `live` and `record` alike. The
+  environment variable `NOIRATE_LEAVE_OUT` replaces the list (comma-separated
+  prefixes), and its value `nothing` puts every program's sound back in the feed, for
+  comparing the two or for a call app that does not remove its own sound.
+- Other call apps are not left out: nothing is known here about how they treat their
+  own sound, so theirs is still removed by this tool, as before.
+- A session's `take.json` note says what was left out, because its reference is not
+  everything the speakers played. Sessions and takes from before 2026-12-18 have no
+  such note: their reference was everything, the others' voices included.
+
+**Reading a session.** With the others talking and nothing else playing, the speaker
+feed's level (`reference_dbfs` in `metrics.jsonl`) should be silence. If it is not,
+Discord's sound is still in the feed.
+
 ## Decisions
 
 1. **The canceller is WebRTC's**, through the `livekit` Python package
@@ -657,7 +715,8 @@ alone does not separate.
 2. **The reference is a tap on the real speaker device**, not on the default output.
    A virtual default output (Background Music) only forwards to the real device, so
    tapping the real one gives exactly what reaches the room. Left and right are kept
-   separate.
+   separate. **Discord's own sound is left out of it** (amended 2026-12-18; see
+   "Leaving Discord out of the speaker feed"): Discord removes that itself.
 3. **One combined device** holds the microphone (its clock leads) and the speaker tap.
    Core Audio keeps them in step. **The cleaned sound is played from an IO procedure of
    its own on the play device**, on that device's clock, outside the combined device,
@@ -1451,6 +1510,8 @@ becomes the default only if no clip gets clearly worse and it sounds better by e
 - Laptop speakers distort when loud; distortion cannot be subtracted, only suppressed.
 - The reference is taken before the speaker volume is applied, so a volume change
   needs a moment of re-learning.
+- Discord's own sound is left for Discord to remove. With its Echo Cancellation switch
+  off, the other people on the call hear themselves.
 - Headphones make all of this unnecessary: with no speaker sound there is nothing to cancel.
 - Reading the microphone through Core Audio does not raise the permission prompt by
   itself; without permission it delivers silence. `noirate-io` asks explicitly. Terminal

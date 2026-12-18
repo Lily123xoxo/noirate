@@ -368,6 +368,8 @@ FIRST RUN
 6. In Discord, or whichever call app you use, set the input device (the
    microphone) to BlackHole 2ch. For a call app other than Discord, switch off
    "Only while Discord is open" in Noirate's menu.
+   In Discord, keep Echo Cancellation on (Voice & Video settings): Noirate
+   leaves Discord's own sound for Discord to remove.
 
 While the call app's input is BlackHole 2ch and Noirate is not running, the call
 hears nothing at all. To stop: choose Quit from Noirate's menu, and set the call

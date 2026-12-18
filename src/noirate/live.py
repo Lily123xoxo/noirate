@@ -914,6 +914,11 @@ def _write_session_take(session: Session) -> None:
     how = f"played to {session.played_to}" if session.play else "dry run, played nowhere"
     recorded = session.record and session.save_clips
     kept = "sound recorded" if recorded else "numbers only, no sound kept"
+    left_out = paths.leave_out()
+    if left_out:
+        # The session's reference is not everything the speakers played. Sessions from
+        # before 2026-12-18 have no such note: their reference was everything.
+        kept += f"; {', '.join(left_out)} left out of the speaker feed"
     Take(
         folder=session.folder,
         kind="session",

@@ -333,6 +333,8 @@ print_next_steps() {
     echo "  $n. In Discord, or whichever call app you use, set the input device (the microphone)"
     echo "     to BlackHole 2ch. Noirate runs the tool while Discord is open; for another"
     echo "     call app, switch off \"Only while Discord is open\" in its menu."
+    echo "     In Discord, keep Echo Cancellation on (Voice & Video settings): Noirate leaves"
+    echo "     Discord's own sound for Discord to remove."
     echo "To switch it off: quit Noirate from its menu bar icon, and switch it off under"
     echo "System Settings > General > Login Items so it does not open at login. While it is"
     echo "off, set the call app's input back to your microphone, or the call hears nothing."

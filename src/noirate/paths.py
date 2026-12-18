@@ -11,9 +11,15 @@ no repository, so it sets these environment variables instead:
 - `NOIRATE_CONFIG`: the config `live`, `replay` and `score` use when none is given
   (for `live`, it also wins over the profile chosen in `settings.json`).
 
+One more variable is not a place. `NOIRATE_LEAVE_OUT` names the programs whose sound
+noirate-io keeps out of the speaker feed, by the start of their bundle identifier,
+separated by commas. The default is Discord (`com.hnc.Discord`), which removes its own
+sound itself; the word `nothing` puts every program's sound back in the feed (see
+"Leaving Discord out of the speaker feed" in DESIGN.md).
+
 Unset or empty means the default, so a clone behaves exactly as it does without them.
-They are read once, when the tool starts, except `NOIRATE_IO`, which is read each time
-noirate-io is started.
+They are read once, when the tool starts, except `NOIRATE_IO` and `NOIRATE_LEAVE_OUT`,
+which are read each time noirate-io is started.
 """
 
 import os
@@ -23,6 +29,12 @@ from pathlib import Path
 DATA_VARIABLE = "NOIRATE_DATA"
 IO_VARIABLE = "NOIRATE_IO"
 CONFIG_VARIABLE = "NOIRATE_CONFIG"
+LEAVE_OUT_VARIABLE = "NOIRATE_LEAVE_OUT"
+
+# Programs that remove their own sound from the microphone themselves, so their sound is
+# kept out of the speaker feed: Discord, its other builds and its helper processes.
+DEFAULT_LEAVE_OUT = ("com.hnc.Discord",)
+LEAVE_NOTHING_OUT = "nothing"  # the value of NOIRATE_LEAVE_OUT that leaves no program out
 
 # The folder above `src/` in a clone. In an installed copy this is wherever the package
 # was installed, and nothing should be looked for there unless it exists.
@@ -57,6 +69,16 @@ def given_config(environ: Mapping[str, str] | None = None) -> Path | None:
 def noirate_io(environ: Mapping[str, str] | None = None) -> Path | None:
     """`NOIRATE_IO`, or None to use (and, if needed, build) the repository's own."""
     return _given(IO_VARIABLE, environ)
+
+
+def leave_out(environ: Mapping[str, str] | None = None) -> list[str]:
+    """The bundle identifier prefixes of the programs kept out of the speaker feed:
+    `NOIRATE_LEAVE_OUT`, or Discord. Empty when the variable says `nothing`."""
+    value = (os.environ if environ is None else environ).get(LEAVE_OUT_VARIABLE, "")
+    given = [part.strip() for part in value.split(",") if part.strip()]
+    if not given:
+        return list(DEFAULT_LEAVE_OUT)
+    return [] if given == [LEAVE_NOTHING_OUT] else given
 
 
 DATA = data_folder()

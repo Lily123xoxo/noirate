@@ -16,7 +16,8 @@ says what it is doing and lets you quit.
 Call apps cancel the echo of their own sound, but not of music or video from other apps,
 so that reaches the call. Noirate takes a copy of everything the Mac sends to its
 speakers, subtracts it from the microphone with WebRTC's echo canceller, and hands the
-cleaned sound to the call app through a virtual microphone.
+cleaned sound to the call app through a virtual microphone. Discord's own sound is the
+one thing it leaves alone: Discord removes that itself.
 
 ## How this project is made
 
@@ -66,7 +67,9 @@ is installed apart from BlackHole.
 5. Open Noirate. Its icon appears in the menu bar, and from then on it opens by itself
    at login. The first time it starts the tool (when Discord is open), macOS asks
    Noirate for microphone access and for system audio recording. Allow both.
-6. Set the call app's input device to BlackHole 2ch.
+6. Set the call app's input device to BlackHole 2ch. In Discord, keep Echo Cancellation
+   on (Voice & Video settings): Noirate leaves Discord's own sound for Discord to
+   remove, so with it off the people you talk to hear themselves.
 
 The image's "Read me first.txt" has the same steps.
 

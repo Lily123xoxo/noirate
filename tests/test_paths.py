@@ -40,6 +40,18 @@ def test_variables_move_each_place(tmp_path: Path) -> None:
     assert paths.noirate_io(environ) == tmp_path / "noirate-io"
 
 
+def test_leave_out_is_a_list_of_bundle_identifier_prefixes() -> None:
+    assert paths.leave_out({paths.LEAVE_OUT_VARIABLE: "com.example.Call"}) == ["com.example.Call"]
+    assert paths.leave_out({paths.LEAVE_OUT_VARIABLE: " a.b , c.d,"}) == ["a.b", "c.d"]
+
+
+def test_discord_is_left_out_unless_the_variable_says_otherwise() -> None:
+    assert paths.leave_out({}) == ["com.hnc.Discord"]
+    assert paths.leave_out({paths.LEAVE_OUT_VARIABLE: ""}) == ["com.hnc.Discord"]
+    assert paths.leave_out({paths.LEAVE_OUT_VARIABLE: " , "}) == ["com.hnc.Discord"]
+    assert paths.leave_out({paths.LEAVE_OUT_VARIABLE: "nothing"}) == []
+
+
 def test_a_home_folder_tilde_is_expanded() -> None:
     found = paths.data_folder({paths.DATA_VARIABLE: "~/Noirate data"})
     assert found == Path.home() / "Noirate data"
